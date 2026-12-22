@@ -1,9 +1,9 @@
 # sqlite.hpp
 
 sqlite.hpp is a header-only C++17 wrapper for SQLite.
-Include `<sqlite.hpp>` from
-[include/sqlite.hpp](include/sqlite.hpp) and open a
-database with `sqlite::Connection`.
+Download [sqlite.hpp](https://github.com/lzqlzzq/sqlite.hpp/releases/download/v0.2.0/sqlite.hpp)
+from the v0.2.0 release or use [include/sqlite.hpp](include/sqlite.hpp) from this checkout.
+Include `<sqlite.hpp>` and open a database with `sqlite::Connection`.
 
 ## Requirements
 
@@ -13,8 +13,7 @@ database with `sqlite::Connection`.
 
 ## Quick start
 
-The program in [examples/quickstart.cpp](examples/quickstart.cpp) opens an
-in-memory database, inserts a row, and reads typed results.
+The program in [examples/quickstart.cpp](examples/quickstart.cpp) opens an in-memory database, inserts a row, and reads typed results.
 
 ```cpp
 #include <sqlite.hpp>
@@ -49,20 +48,21 @@ c++ -std=c++17 examples/quickstart.cpp -Iinclude -lsqlite3 -pthread -o quickstar
 
 ## Choosing execute or for_each
 
-Use `db.execute(sql, args...)` to run statements or scripts. It discards any
-result rows and returns `void`. Use `db.execute<Columns...>(sql, args...)` to
-collect owned rows in a `std::vector<std::tuple<Columns...>>`. Use
-`db.for_each<Columns...>(sql, callback, args...)` to stream rows one at a time
-to a callback.
+| Task | Call | Behavior |
+| --- | --- | --- |
+| Run statements or scripts and discard rows | `db.execute(sql, args...)` | Steps to completion or error and returns `void` |
+| Collect owned result rows | `db.execute<Columns...>(sql, args...)` | Returns `std::vector<std::tuple<Columns...>>` |
+| Stream rows one at a time | `db.for_each<Columns...>(sql, callback, args...)` | Passes each row to `callback` |
 
-If you assign the result of an untyped call in v0.1.0, see the
-[migration guide](docs/guide.md#migrating-from-v010).
+### Buffer lifetimes and BLOB binding
 
-Pass a plain `std::string_view` argument to write `TEXT` values. Use
-`sqlite::as_blob(view)` to borrow the same bytes as a `BLOB`. Keep all input SQL
-strings and bound buffers alive and unchanged until the call completes. In
-`for_each` callbacks, `std::string_view` reads both `TEXT` and `BLOB` columns.
-Copy any data you need to keep after the callback returns.
+Pass `std::string_view` to bind `TEXT` parameters. Pass `sqlite::as_blob(view)` to borrow bytes as a `BLOB` parameter. Keep the SQL string and all bound input buffers alive and unchanged until the call returns. SQLite may still copy bound bytes internally.
+
+In `for_each` callbacks, `std::string_view` reads both `TEXT` and `BLOB` columns, and `sqlite::BlobView` supports strict `BLOB` reads. Copy any data you need to keep before the callback returns and its views expire.
+
+### Upgrading from v0.1.0
+
+Untyped `db.execute`, `db.execute_transaction`, and legacy `db.execute_transcation` calls now return `void`. Remove assignments or checks on untyped calls, or supply result column types to collect owned rows. In CMake, update `find_package` to request `0.2`. See the [migration guide](docs/guide.md#migrating-from-v010).
 
 ## CMake
 
@@ -75,12 +75,11 @@ cmake --build build
 cmake --install build --prefix "$PWD/install"
 ```
 
-Pass the absolute path to `install` in `CMAKE_PREFIX_PATH` when configuring your application.
-Find and link the installed package in your `CMakeLists.txt`.
+Pass the absolute path to `install` in `CMAKE_PREFIX_PATH` when configuring your application. Find and link the installed package in your `CMakeLists.txt`.
 
 ```cmake
-find_package(sqlite.hpp 0.1 CONFIG REQUIRED)
-target_link_libraries(your_target PRIVATE sqlite.hpp::sqlite.hpp)
+find_package(sqlite.hpp 0.2 CONFIG REQUIRED)
+target_link_libraries(app PRIVATE sqlite.hpp::sqlite.hpp)
 ```
 
 ## Documentation and examples

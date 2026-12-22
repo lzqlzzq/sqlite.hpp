@@ -167,12 +167,18 @@ try {
 
 ## Migrating from v0.1.0
 
-Calling `db.execute(...)`, `db.execute_transaction(...)`, or legacy `db.execute_transcation(...)` without result column types now returns `void`. In v0.1.0, these calls returned an always-empty `std::vector<std::tuple<>>`. Remove assignments and container checks on untyped calls. If you need rows, specify the column types. Typed calls still return `std::vector<std::tuple<Columns...>>`.
+- Request `0.2` in CMake via `find_package(sqlite.hpp 0.2 CONFIG REQUIRED)`. `SameMinorVersion` compatibility rejects `0.1` requests. See the [build guide](build.md).
+- Remove assignments and checks on untyped `db.execute`, `db.execute_transaction`, and legacy `db.execute_transcation` calls. In v0.1.0 these calls returned an always-empty `std::vector<std::tuple<>>`. They now return `void` and still discard rows and run to completion or error.
+- Pass column types to collect `std::vector<std::tuple<Columns...>>`, or stream rows with `db.for_each<Columns...>`.
+- Call `tx.rollback()` or leave the guard's scope after an automatic rollback. Until then, new statements, new transactions, and `commit()` fail with `SQLITE_ABORT_ROLLBACK`.
+- If you parse diagnostics for SQL with embedded NUL bytes, expect a zero-based byte offset in place of the SQL preview.
 
 ```cpp
-// v0.1.0 allowed auto empty = db.execute("DELETE FROM items WHERE qty = 0");
-db.execute("DELETE FROM items WHERE qty = 0");
-auto ids = db.execute<std::int64_t>("SELECT id FROM items");
+// v0.1.0 allowed auto old = db.execute("DELETE FROM items WHERE qty = ?", 0);
+db.execute("DELETE FROM items WHERE qty = ?", 0);
+
+auto ids = db.execute<std::int64_t>("SELECT id FROM items WHERE qty = ?", 0);
+std::cout << ids.size() << '\n'; // 0
 ```
 
 ## Migrating from the [original Gist](https://gist.github.com/lzqlzzq/26f0289120a975706479dddc96fe96b1)
