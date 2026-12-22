@@ -1,4 +1,4 @@
-#include <sqlite_cpp/database.hpp>
+#include <sqlite.hpp>
 
 int read_value(sqlite::Connection& db) {
     auto rows = db.execute<int>("SELECT value FROM test");

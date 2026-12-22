@@ -1,13 +1,13 @@
 foreach(suite IN ITEMS queries values streaming transactions storage concurrency)
     add_executable(test_${suite} main.cpp ${suite}.cpp)
-    target_link_libraries(test_${suite} PRIVATE sqlite_cpp::sqlite_cpp)
+    target_link_libraries(test_${suite} PRIVATE sqlite.hpp::sqlite.hpp)
     add_test(NAME ${suite} COMMAND test_${suite})
     set_tests_properties(${suite} PROPERTIES TIMEOUT 30)
 endforeach()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_executable(test_zero_copy zero_copy.cpp)
-    target_link_libraries(test_zero_copy PRIVATE sqlite_cpp::sqlite_cpp)
+    target_link_libraries(test_zero_copy PRIVATE sqlite.hpp::sqlite.hpp)
     foreach(symbol sqlite3_bind_text64 sqlite3_bind_blob64 sqlite3_column_text sqlite3_column_blob)
         target_link_options(test_zero_copy PRIVATE "LINKER:--wrap=${symbol}")
     endforeach()
@@ -17,7 +17,7 @@ endif()
 # Match the intended diagnostic, so unrelated compiler failures cannot pass these tests.
 function(check_diagnostic name message)
     add_executable(invalid_${name} EXCLUDE_FROM_ALL invalid/${name}.cpp)
-    target_link_libraries(invalid_${name} PRIVATE sqlite_cpp::sqlite_cpp)
+    target_link_libraries(invalid_${name} PRIVATE sqlite.hpp::sqlite.hpp)
     add_test(NAME diagnostic.${name}
         COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target invalid_${name} --config "$<CONFIG>")
     set_tests_properties(diagnostic.${name} PROPERTIES

@@ -1,5 +1,5 @@
 // Optional GNU ld probe. Observe both sides of the wrapper at the SQLite API boundary.
-#include <sqlite_cpp/database.hpp>
+#include <sqlite.hpp>
 
 #include <iostream>
 

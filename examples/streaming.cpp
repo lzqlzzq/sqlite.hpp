@@ -1,4 +1,4 @@
-#include <sqlite_cpp/database.hpp>
+#include <sqlite.hpp>
 
 #include <iostream>
 #include <optional>

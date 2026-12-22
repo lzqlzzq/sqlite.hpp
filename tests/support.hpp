@@ -1,6 +1,6 @@
 #pragma once
 
-#include <sqlite_cpp/database.hpp>
+#include <sqlite.hpp>
 
 namespace test {
 

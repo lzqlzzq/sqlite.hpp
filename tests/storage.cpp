@@ -9,7 +9,7 @@ namespace fs = std::filesystem;
 namespace {
 struct TemporaryDirectory {
     fs::path path =
-        fs::temp_directory_path() / ("sqlite-cpp-" + std::to_string(std::random_device{}()));
+        fs::temp_directory_path() / ("sqlite.hpp-" + std::to_string(std::random_device{}()));
 
     TemporaryDirectory() { CHECK(fs::create_directory(path)); }
     ~TemporaryDirectory() {

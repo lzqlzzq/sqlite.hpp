@@ -1,8 +1,8 @@
-# sqlite-cpp
+# sqlite.hpp
 
-sqlite-cpp is a header-only C++17 wrapper for SQLite.
-Include `<sqlite_cpp/database.hpp>` from
-[include/sqlite_cpp/database.hpp](include/sqlite_cpp/database.hpp) and open a
+sqlite.hpp is a header-only C++17 wrapper for SQLite.
+Include `<sqlite.hpp>` from
+[include/sqlite.hpp](include/sqlite.hpp) and open a
 database with `sqlite::Connection`.
 
 ## Requirements
@@ -17,7 +17,7 @@ The program in [examples/quickstart.cpp](examples/quickstart.cpp) opens an
 in-memory database, inserts a row, and reads typed results.
 
 ```cpp
-#include <sqlite_cpp/database.hpp>
+#include <sqlite.hpp>
 
 #include <iostream>
 #include <string>
@@ -74,8 +74,8 @@ Pass the absolute path to `install` in `CMAKE_PREFIX_PATH` when configuring your
 Find and link the installed package in your `CMakeLists.txt`.
 
 ```cmake
-find_package(sqlite_cpp 0.1 CONFIG REQUIRED)
-target_link_libraries(your_target PRIVATE sqlite_cpp::sqlite_cpp)
+find_package(sqlite.hpp 0.1 CONFIG REQUIRED)
+target_link_libraries(your_target PRIVATE sqlite.hpp::sqlite.hpp)
 ```
 
 ## Documentation and examples

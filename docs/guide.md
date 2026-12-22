@@ -1,6 +1,6 @@
 # API Guide
 
-This guide covers the public C++17 interface in `<sqlite_cpp/database.hpp>`. See the [README](../README.md) for an overview and the [build guide](build.md) for CMake and compiler setup.
+This guide covers the public C++17 interface in `<sqlite.hpp>`. See the [README](../README.md) for an overview and the [build guide](build.md) for CMake and compiler setup.
 
 The snippets below share one `db` and run in order. Put the statements inside `main()` and the includes at file scope. The update with `RETURNING` requires SQLite 3.35 or later. Error codes below refer to `sqlite::SqliteError::code()`.
 
@@ -11,7 +11,7 @@ The snippets below share one `db` and run in order. Put the statements inside `m
 `Connection` is non-copyable and non-movable and closes its handle on destruction. Passing a filename with an embedded NUL byte throws `sqlite::SqliteError` with `SQLITE_MISUSE`.
 
 ```cpp
-#include <sqlite_cpp/database.hpp>
+#include <sqlite.hpp>
 
 sqlite::Connection db;
 sqlite::Connection file_db("app.db");

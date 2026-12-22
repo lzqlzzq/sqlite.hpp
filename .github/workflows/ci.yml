@@ -1,4 +1,4 @@
-name: C++17
+name: sqlite.hpp (C++17)
 
 on:
   push:
@@ -40,6 +40,6 @@ jobs:
           ctest --test-dir build/installed --output-on-failure
       - name: Test add_subdirectory
         run: |
-          cmake -S tests/consumer -B build/embedded -DSQLITE_CPP_SOURCE_DIR="$PWD"
+          cmake -S tests/consumer -B build/embedded -DSQLITE_HPP_SOURCE_DIR="$PWD"
           cmake --build build/embedded --parallel 2
           ctest --test-dir build/embedded --output-on-failure
