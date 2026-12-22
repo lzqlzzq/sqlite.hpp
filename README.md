@@ -84,6 +84,8 @@ target_link_libraries(app PRIVATE sqlite.hpp::sqlite.hpp)
 
 ## Documentation and examples
 
+The [benchmark suite](docs/benchmarks.md) compares `sqlite.hpp` against the direct SQLite C API across paired in-memory insert, lookup, streaming, and collection workloads. Each run measures per-row latency, process peak RSS, and SQLite heap usage in one optimized binary.
+
 - [docs/guide.md](docs/guide.md) covers connections, queries, batch execution, transactions, and errors.
 - [docs/build.md](docs/build.md) covers header-only setup, CMake options, testing, and installation.
 - [examples/quickstart.cpp](examples/quickstart.cpp) shows table creation, parameter binding, and typed queries.

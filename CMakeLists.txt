@@ -9,6 +9,7 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
 endif()
 
 option(SQLITE_HPP_BUILD_EXAMPLES "Build the runnable examples" ${sqlite_hpp_top_level})
+option(SQLITE_HPP_BUILD_BENCHMARKS "Build the SQLite comparison benchmark" OFF)
 option(SQLITE_HPP_INSTALL "Install the header and CMake package" ${sqlite_hpp_top_level})
 
 set(sqlite_hpp_min_sqlite 3.8.7)
@@ -50,6 +51,10 @@ endif()
 
 if(SQLITE_HPP_BUILD_EXAMPLES)
     add_subdirectory(examples)
+endif()
+
+if(SQLITE_HPP_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
 endif()
 
 if(sqlite_hpp_top_level AND BUILD_TESTING)
