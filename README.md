@@ -5,6 +5,8 @@ Download [sqlite.hpp](https://github.com/lzqlzzq/sqlite.hpp/releases/download/v0
 from the v0.2.0 release or use [include/sqlite.hpp](include/sqlite.hpp) from this checkout.
 Include `<sqlite.hpp>` and open a database with `sqlite::Connection`.
 
+On `main` after `v0.2.0`, `db.prepare` adds reusable [prepared statements](docs/guide.md#prepared-statements) for repeated execution and row streaming. If you can guarantee column types, nullability, and integer ranges, you can opt in to [`sqlite::unchecked` reads](docs/guide.md#unchecked-reads) across direct, transactional, and prepared queries.
+
 ## Requirements
 
 - A C++17 compiler
@@ -58,7 +60,7 @@ c++ -std=c++17 examples/quickstart.cpp -Iinclude -lsqlite3 -pthread -o quickstar
 
 Pass `std::string_view` to bind `TEXT` parameters. Pass `sqlite::as_blob(view)` to borrow bytes as a `BLOB` parameter. Keep the SQL string and all bound input buffers alive and unchanged until the call returns. SQLite may still copy bound bytes internally.
 
-In `for_each` callbacks, `std::string_view` reads both `TEXT` and `BLOB` columns, and `sqlite::BlobView` supports strict `BLOB` reads. Copy any data you need to keep before the callback returns and its views expire.
+In checked `for_each` callbacks, `std::string_view` reads both `TEXT` and `BLOB` columns, and `sqlite::BlobView` supports strict `BLOB` reads. Copy any data you need to keep before the callback returns and its views expire.
 
 ### Upgrading from v0.1.0
 
@@ -90,4 +92,5 @@ The [benchmark suite](docs/benchmarks.md) compares `sqlite.hpp` against the dire
 - [docs/build.md](docs/build.md) covers header-only setup, CMake options, testing, and installation.
 - [examples/quickstart.cpp](examples/quickstart.cpp) shows table creation, parameter binding, and typed queries.
 - [examples/streaming.cpp](examples/streaming.cpp) shows `executemany`, optional values, and borrowed views in `for_each`.
+- [examples/prepared.cpp](examples/prepared.cpp) shows how to reuse statements and opt in to unchecked reads.
 - [examples/transactions.cpp](examples/transactions.cpp) shows transactions, batch savepoint rollback, and constraint errors.

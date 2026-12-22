@@ -28,6 +28,12 @@ namespace sqlite {
 inline constexpr std::string_view DATABASE_PATH = ":memory:";
 using Blob = std::vector<std::uint8_t>;
 
+/// Opt in per call when the caller guarantees result types, nullability and integer bounds.
+struct unchecked_t {
+    explicit constexpr unchecked_t() = default;
+};
+inline constexpr unchecked_t unchecked{};
+
 /// Explicit BLOB binding or a strict BLOB-only result. Prefer std::string_view for general reads.
 struct BlobView {
     const void* data = nullptr;
@@ -74,7 +80,10 @@ struct Context {
     }
 
     void check(int rc, const char* operation, int parameter = 0) const {
-        if (rc == SQLITE_OK) return;
+        if (rc != SQLITE_OK) fail_operation(rc, operation, parameter);
+    }
+
+    [[noreturn]] void fail_operation(int rc, const char* operation, int parameter) const {
         std::string message(operation);
         if (parameter) message += " parameter " + std::to_string(parameter);
         message += ": ";
@@ -177,54 +186,62 @@ inline const char* type_name(int type) {
     }
 }
 
+[[noreturn]] inline void mismatch(const Context& ctx, sqlite3_stmt* stmt, int col, int type,
+                                  const char* expected) {
+    const char* name = sqlite3_column_name(stmt, col);
+    ctx.fail("read column " + std::to_string(col + 1) + " (" + (name ? name : "?") + "): expected " +
+                 expected + ", got " + type_name(type) +
+                 (type == SQLITE_NULL ? ". Use std::optional<T> for nullable columns" : ""),
+             SQLITE_MISMATCH);
+}
+
+[[noreturn]] inline void integer_out_of_range(const Context& ctx, int col) {
+    ctx.fail("read column " + std::to_string(col + 1) +
+                 ": INTEGER is out of range for the requested C++ type",
+             SQLITE_RANGE);
+}
+
 // Use the native accessor to avoid converting binary data to NUL-terminated text.
 inline std::string_view column_view(const Context& ctx, sqlite3_stmt* stmt, int col, int type) {
     const void* data =
         type == SQLITE_BLOB ? sqlite3_column_blob(stmt, col) : sqlite3_column_text(stmt, col);
     if (!data) {
         // SQLite returns a null pointer for a zero-length BLOB and on allocation failure.
-        if (type == SQLITE_TEXT || sqlite3_errcode(ctx.db) == SQLITE_NOMEM) {
-            ctx.check(SQLITE_NOMEM, "read column");
-        }
+        if (sqlite3_errcode(ctx.db) == SQLITE_NOMEM) ctx.check(SQLITE_NOMEM, "read column");
+        if (type == SQLITE_TEXT) mismatch(ctx, stmt, col, SQLITE_NULL, "TEXT");
         return {};
     }
     return {static_cast<const char*>(data), static_cast<std::size_t>(sqlite3_column_bytes(stmt, col))};
 }
 
-template <class T>
-T read(const Context& ctx, sqlite3_stmt* stmt, int col) {
-    const int type = sqlite3_column_type(stmt, col);
-    auto mismatch = [&](const char* expected) {
-        const char* name = sqlite3_column_name(stmt, col);
-        ctx.fail("read column " + std::to_string(col + 1) + " (" + (name ? name : "?") +
-                     "): expected " + expected + ", got " + type_name(type) +
-                     (type == SQLITE_NULL ? ". Use std::optional<T> for nullable columns" : ""),
-                 SQLITE_MISMATCH);
-    };
-
+template <class T, bool Checked>
+T read_value(const Context& ctx, sqlite3_stmt* stmt, int col, int type) {
     if constexpr (is_optional<T>) {
         if (type == SQLITE_NULL) return std::nullopt;
-        return read<typename T::value_type>(ctx, stmt, col);
+        return read_value<typename T::value_type, Checked>(ctx, stmt, col, type);
     } else if constexpr (std::is_integral_v<T>) {
-        if (type != SQLITE_INTEGER) mismatch("INTEGER");
+        if (Checked && type != SQLITE_INTEGER) mismatch(ctx, stmt, col, type, "INTEGER");
         const auto n = sqlite3_column_int64(stmt, col);
-        using Limits = std::numeric_limits<T>;
-        if (n < static_cast<sqlite3_int64>(Limits::min()) ||
-            (n >= 0 && static_cast<sqlite3_uint64>(n) > static_cast<sqlite3_uint64>(Limits::max()))) {
-            ctx.fail("read column " + std::to_string(col + 1) +
-                         ": INTEGER is out of range for the requested C++ type",
-                     SQLITE_RANGE);
+        if constexpr (Checked) {
+            using Limits = std::numeric_limits<T>;
+            if (n < static_cast<sqlite3_int64>(Limits::min()) ||
+                (n >= 0 &&
+                 static_cast<sqlite3_uint64>(n) > static_cast<sqlite3_uint64>(Limits::max()))) {
+                integer_out_of_range(ctx, col);
+            }
         }
         return static_cast<T>(n);
     } else if constexpr (std::is_floating_point_v<T>) {
-        if (type != SQLITE_FLOAT && type != SQLITE_INTEGER) mismatch("REAL or INTEGER");
+        if (Checked && type != SQLITE_FLOAT && type != SQLITE_INTEGER)
+            mismatch(ctx, stmt, col, type, "REAL or INTEGER");
         return static_cast<T>(sqlite3_column_double(stmt, col));
     } else if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, std::string_view>) {
-        if (type != SQLITE_TEXT && type != SQLITE_BLOB) mismatch("TEXT or BLOB");
-        return T(column_view(ctx, stmt, col, type));
+        if (Checked && type != SQLITE_TEXT && type != SQLITE_BLOB)
+            mismatch(ctx, stmt, col, type, "TEXT or BLOB");
+        return T(column_view(ctx, stmt, col, Checked ? type : SQLITE_TEXT));
     } else if constexpr (std::is_same_v<T, Blob> || std::is_same_v<T, BlobView>) {
-        if (type != SQLITE_BLOB) mismatch("BLOB");
-        const auto bytes = column_view(ctx, stmt, col, type);
+        if (Checked && type != SQLITE_BLOB) mismatch(ctx, stmt, col, type, "BLOB");
+        const auto bytes = column_view(ctx, stmt, col, SQLITE_BLOB);
         if constexpr (std::is_same_v<T, BlobView>)
             return as_blob(bytes);
         else
@@ -233,6 +250,13 @@ T read(const Context& ctx, sqlite3_stmt* stmt, int col) {
         static_assert(unsupported<T>, "Unsupported SQLite column. Use a number, std::string, "
                                       "sqlite::Blob or std::optional<T>.");
     }
+}
+
+template <class T, bool Checked>
+T read(const Context& ctx, sqlite3_stmt* stmt, int col) {
+    int type = 0;
+    if constexpr (Checked || is_optional<T>) type = sqlite3_column_type(stmt, col);
+    return read_value<T, Checked>(ctx, stmt, col, type);
 }
 
 template <class... Args>
@@ -253,9 +277,33 @@ inline void check_count(const Context& ctx, std::size_t expected, std::size_t pr
     }
 }
 
+// A full row always overwrites every slot. Only a script needs an offset.
 template <class Row>
-void bind_row(const Context& ctx, sqlite3_stmt* stmt, const Row& row, std::size_t offset,
-              std::size_t count) {
+void bind_all(const Context& ctx, sqlite3_stmt* stmt, const Row& row) {
+    if constexpr (std::tuple_size_v<Row> != 0) {
+        int index = 1;
+        std::apply([&](const auto&... values) { (detail::bind(ctx, stmt, index++, values), ...); },
+                   row);
+    }
+}
+
+// Numeric bindings own their values. Rebinding all slots on the next call is sufficient.
+template <class... Args>
+constexpr bool may_borrow(const std::tuple<Args...>&) {
+    return (!std::is_arithmetic_v<std::decay_t<Args>> || ...);
+}
+
+// Arbitrary iterators can yield temporaries or overwrite a single reusable buffer.
+template <class Rows>
+inline constexpr bool stable_rows = std::is_array_v<Rows>;
+template <class Row, class Alloc>
+inline constexpr bool stable_rows<std::vector<Row, Alloc>> = true;
+template <class Row, std::size_t N>
+inline constexpr bool stable_rows<std::array<Row, N>> = true;
+
+template <class Row>
+void bind_slice(const Context& ctx, sqlite3_stmt* stmt, const Row& row, std::size_t offset,
+                std::size_t count) {
     if constexpr (std::tuple_size_v<Row> != 0) {
         std::size_t position = 0;
         int index = 1;
@@ -268,10 +316,11 @@ void bind_row(const Context& ctx, sqlite3_stmt* stmt, const Row& row, std::size_
     }
 }
 
-template <class... Columns, class Callback, std::size_t... I>
+template <bool Checked, class... Columns, class Callback, std::size_t... I>
 void visit_row(const Context& ctx, sqlite3_stmt* stmt, Callback& callback, std::index_sequence<I...>) {
     // List initialization checks the columns from left to right.
-    std::apply(callback, std::tuple<Columns...>{read<Columns>(ctx, stmt, static_cast<int>(I))...});
+    std::apply(callback,
+               std::tuple<Columns...>{read<Columns, Checked>(ctx, stmt, static_cast<int>(I))...});
 }
 
 inline void check_width(const Context& ctx, sqlite3_stmt* stmt, std::size_t expected) {
@@ -283,12 +332,12 @@ inline void check_width(const Context& ctx, sqlite3_stmt* stmt, std::size_t expe
     }
 }
 
-template <class... Columns, class Callback>
-void step(const Context& ctx, sqlite3_stmt* stmt, Callback& callback) {
+template <bool Checked, class... Columns, class Callback>
+void step(const Context& ctx, sqlite3_stmt* stmt, Callback& callback, bool write = false) {
     constexpr auto width = sizeof...(Columns);
     if constexpr (width != 0) {
         // A write with RETURNING can take effect on its first step.
-        if (!sqlite3_stmt_readonly(stmt)) check_width(ctx, stmt, width);
+        if (write) check_width(ctx, stmt, width);
     }
     int rc = sqlite3_step(stmt);
     if (rc != SQLITE_ROW && rc != SQLITE_DONE) ctx.check(rc, "step");
@@ -298,14 +347,13 @@ void step(const Context& ctx, sqlite3_stmt* stmt, Callback& callback) {
     }
     while (rc == SQLITE_ROW) {
         if constexpr (width != 0) {
-            visit_row<Columns...>(ctx, stmt, callback, std::index_sequence_for<Columns...>{});
+            visit_row<Checked, Columns...>(ctx, stmt, callback, std::index_sequence_for<Columns...>{});
         }
         rc = sqlite3_step(stmt);
     }
     if (rc != SQLITE_DONE) ctx.check(rc, "step");
-    // reset alone retains SQLITE_STATIC pointers. Drop all borrowed buffers before reuse.
+    // Reset retains bindings. The caller releases them before the input buffers expire.
     ctx.check(sqlite3_reset(stmt), "reset");
-    ctx.check(sqlite3_clear_bindings(stmt), "clear bindings");
 }
 
 struct Close {
@@ -352,6 +400,16 @@ inline std::string_view checked_sql(const Context& ctx) {
     return sql;
 }
 
+inline Statement compile(const Context& ctx, const char** tail = nullptr) {
+    sqlite3_stmt* raw = nullptr;
+    const int rc =
+        sqlite3_prepare_v2(ctx.db, ctx.sql.data(), static_cast<int>(ctx.sql.size()), &raw, tail);
+    Statement stmt(raw);
+    ctx.check(rc, "prepare");
+    if (!stmt) ctx.fail("expected a SQL statement");
+    return stmt;
+}
+
 class StatementCache {
 public:
     // Only idle statements are cached. A recursive call from a callback must
@@ -373,13 +431,8 @@ public:
         }
 
         ctx.sql = sql; // A prepare error has no statement boundary yet.
-        sqlite3_stmt* raw = nullptr;
         const char* tail = nullptr;
-        const int rc =
-            sqlite3_prepare_v2(ctx.db, sql.data(), static_cast<int>(sql.size()), &raw, &tail);
-        Statement stmt(raw);
-        ctx.check(rc, "prepare");
-        if (!stmt) ctx.fail("expected a SQL statement");
+        auto stmt = compile(ctx, &tail);
         consume(static_cast<std::size_t>(tail - sql.data()));
         return stmt;
     }
@@ -407,8 +460,14 @@ public:
         if (filename.find('\0') != filename.npos) {
             throw SqliteError("Database filename contains an embedded NUL", SQLITE_MISUSE);
         }
+        if ((flags & SQLITE_OPEN_NOMUTEX) == 0) {
+            flags |= SQLITE_OPEN_FULLMUTEX;
+        } else if (flags & SQLITE_OPEN_FULLMUTEX) {
+            throw SqliteError("Choose either SQLITE_OPEN_NOMUTEX or SQLITE_OPEN_FULLMUTEX",
+                              SQLITE_MISUSE);
+        }
         sqlite3* raw = nullptr;
-        const int rc = sqlite3_open_v2(filename.c_str(), &raw, flags | SQLITE_OPEN_FULLMUTEX, nullptr);
+        const int rc = sqlite3_open_v2(filename.c_str(), &raw, flags, nullptr);
         db_.reset(raw);
         detail::Context{raw, filename, 0}.check(rc, "open database");
     }
@@ -420,37 +479,98 @@ public:
     // A script runs one statement at a time. Use execute_transaction for atomic writes.
     template <class... Columns, class... Args>
     auto execute(std::string_view sql, const Args&... args) {
-        if constexpr (sizeof...(Columns) == 0) {
-            auto ignore = [] {};
-            run(sql, ignore, args...);
-        } else {
-            static_assert((!detail::borrowed<Columns> && ...),
-                          "execute() owns its results. Use std::string or sqlite::Blob, "
-                          "or use for_each() for views.");
-            std::vector<std::tuple<Columns...>> rows;
-            run<Columns...>(
-                sql, [&](Columns&&... values) { rows.emplace_back(std::move(values)...); }, args...);
-            return rows;
-        }
+        return collect<true, Columns...>(sql, args...);
+    }
+
+    template <class... Columns, class... Args>
+    auto execute(unchecked_t, std::string_view sql, const Args&... args) {
+        return collect<false, Columns...>(sql, args...);
     }
 
     // Views expire when the callback returns. The callback must leave the
     // SQL and all input buffers unchanged until the entire call returns.
     template <class... Columns, class Callback, class... Args>
     void for_each(std::string_view sql, Callback&& callback, const Args&... args) {
-        if constexpr (sizeof...(Columns) == 0) {
-            static_assert(sizeof...(Columns) > 0, "Specify the result types, e.g. for_each<int>(...).");
-        } else if constexpr (!std::is_invocable_v<Callback&, Columns...>) {
-            static_assert(detail::unsupported<Callback>,
-                          "The callback must accept one argument per result column.");
-        } else {
-            auto visit = [&](Columns&&... values) {
-                std::invoke(callback, std::forward<Columns>(values)...);
-                // A callback can catch a conflict that ended the outer transaction.
-                check_transaction();
-            };
-            run<Columns...>(sql, visit, args...);
+        stream<true, Columns...>(sql, callback, args...);
+    }
+
+    template <class... Columns, class Callback, class... Args>
+    void for_each(unchecked_t, std::string_view sql, Callback&& callback, const Args&... args) {
+        stream<false, Columns...>(sql, callback, args...);
+    }
+
+    // Like Transaction, a prepared statement borrows its connection.
+    class Statement {
+    public:
+        Statement(const Statement&) = delete;
+        Statement& operator=(const Statement&) = delete;
+
+        Statement(Statement&& other) : conn_(other.conn_) {
+            std::lock_guard lock(conn_.mutex_);
+            other.require_idle();
+            sql_ = std::move(other.sql_);
+            stmt_ = std::move(other.stmt_);
+            parameter_count_ = other.parameter_count_;
+            has_columns_ = other.has_columns_;
+            write_ = other.write_;
         }
+
+        ~Statement() {
+            if (stmt_) {
+                std::lock_guard lock(conn_.mutex_);
+                stmt_.reset();
+            }
+        }
+
+        template <class... Columns, class... Args>
+        auto execute(const Args&... args) {
+            return conn_.collect<true, Columns...>(*this, args...);
+        }
+
+        template <class... Columns, class... Args>
+        auto execute(unchecked_t, const Args&... args) {
+            return conn_.collect<false, Columns...>(*this, args...);
+        }
+
+        template <class... Columns, class Callback, class... Args>
+        void for_each(Callback&& callback, const Args&... args) {
+            conn_.stream<true, Columns...>(*this, callback, args...);
+        }
+
+        template <class... Columns, class Callback, class... Args>
+        void for_each(unchecked_t, Callback&& callback, const Args&... args) {
+            conn_.stream<false, Columns...>(*this, callback, args...);
+        }
+
+    private:
+        friend class Connection;
+
+        Statement(Connection& conn, std::string_view sql, detail::Statement stmt)
+            : conn_(conn), sql_(sql), stmt_(std::move(stmt)),
+              parameter_count_(static_cast<std::size_t>(sqlite3_bind_parameter_count(stmt_.get()))),
+              has_columns_(sqlite3_column_count(stmt_.get()) != 0),
+              write_(!sqlite3_stmt_readonly(stmt_.get())) {}
+
+        void require_idle() const {
+            if (!stmt_) throw SqliteError("Statement is already running or moved from", SQLITE_MISUSE);
+        }
+
+        Connection& conn_;
+        std::string sql_;
+        detail::Statement stmt_;
+        std::size_t parameter_count_;
+        bool has_columns_;
+        bool write_;
+    };
+
+    [[nodiscard]] Statement prepare(std::string_view sql) & {
+        std::lock_guard lock(mutex_);
+        check_transaction();
+        detail::Context ctx{db_.get(), sql};
+        auto remaining = detail::checked_sql(ctx);
+        auto stmt = cache_.prepare(ctx, remaining);
+        if (!remaining.empty()) ctx.fail("prepare requires exactly one SQL statement");
+        return Statement(*this, ctx.sql, std::move(stmt));
     }
 
     class Transaction {
@@ -526,15 +646,12 @@ public:
 
     template <class... Columns, class... Args>
     auto execute_transaction(std::string_view sql, const Args&... args) {
-        Transaction tx(*this, Transaction::Scope::operation);
-        if constexpr (sizeof...(Columns) == 0) {
-            execute(sql, args...);
-            tx.commit();
-        } else {
-            auto rows = execute<Columns...>(sql, args...);
-            tx.commit();
-            return rows;
-        }
+        return atomic_execute<true, Columns...>(sql, args...);
+    }
+
+    template <class... Columns, class... Args>
+    auto execute_transaction(unchecked_t, std::string_view sql, const Args&... args) {
+        return atomic_execute<false, Columns...>(sql, args...);
     }
 
     // Preserve explicit calls such as executemany<int>(sql, {{1}, {2}}).
@@ -589,6 +706,52 @@ private:
         }
     }
 
+    template <bool Checked, class... Columns, class Source, class... Args>
+    auto collect(Source& source, const Args&... args) {
+        if constexpr (sizeof...(Columns) == 0) {
+            auto ignore = [] {};
+            run<Checked>(source, ignore, args...);
+        } else {
+            static_assert((!detail::borrowed<Columns> && ...),
+                          "execute() owns its results. Use std::string or sqlite::Blob, "
+                          "or use for_each() for views.");
+            std::vector<std::tuple<Columns...>> rows;
+            run<Checked, Columns...>(
+                source, [&](Columns&&... values) { rows.emplace_back(std::move(values)...); }, args...);
+            return rows;
+        }
+    }
+
+    template <bool Checked, class... Columns, class Source, class Callback, class... Args>
+    void stream(Source& source, Callback& callback, const Args&... args) {
+        if constexpr (sizeof...(Columns) == 0) {
+            static_assert(sizeof...(Columns) > 0, "Specify the result types, e.g. for_each<int>(...).");
+        } else if constexpr (!std::is_invocable_v<Callback&, Columns...>) {
+            static_assert(detail::unsupported<Callback>,
+                          "The callback must accept one argument per result column.");
+        } else {
+            auto visit = [&](Columns&&... values) {
+                std::invoke(callback, std::forward<Columns>(values)...);
+                // A callback can catch a conflict that ended the outer transaction.
+                check_transaction();
+            };
+            run<Checked, Columns...>(source, visit, args...);
+        }
+    }
+
+    template <bool Checked, class... Columns, class... Args>
+    auto atomic_execute(std::string_view sql, const Args&... args) {
+        Transaction tx(*this, Transaction::Scope::operation);
+        if constexpr (sizeof...(Columns) == 0) {
+            collect<Checked>(sql, args...);
+            tx.commit();
+        } else {
+            auto rows = collect<Checked, Columns...>(sql, args...);
+            tx.commit();
+            return rows;
+        }
+    }
+
     template <class Rows>
     void execute_batch(std::string_view sql, const Rows& rows, std::size_t width) {
         Transaction tx(*this, Transaction::Scope::operation);
@@ -605,21 +768,69 @@ private:
         auto it = begin(rows);
         auto last = end(rows);
         auto ignore = [] {};
+        constexpr bool stable = detail::stable_rows<Rows> && std::is_lvalue_reference_v<decltype(*it)>;
         for (; it != last; ++it) {
             const auto& row = *it;
             check_transaction();
             ++ctx.batch_row;
-            // On failure, finalize before a temporary row from an iterator goes out of scope.
-            auto active = std::move(stmt);
-            detail::bind_row(ctx, active.get(), row, 0, width);
-            detail::step(ctx, active.get(), ignore);
-            stmt = std::move(active);
+            if constexpr (stable) {
+                detail::bind_all(ctx, stmt.get(), row);
+                detail::step<true>(ctx, stmt.get(), ignore);
+            } else {
+                // Finalize before a temporary row is destroyed if binding or stepping fails.
+                auto active = std::move(stmt);
+                detail::bind_all(ctx, active.get(), row);
+                detail::step<true>(ctx, active.get(), ignore);
+                if (width) ctx.check(sqlite3_clear_bindings(active.get()), "clear bindings");
+                stmt = std::move(active);
+            }
+        }
+        if constexpr (stable) {
+            if (width) ctx.check(sqlite3_clear_bindings(stmt.get()), "clear bindings");
         }
         cache_.recycle(std::move(stmt));
         tx.commit();
     }
 
-    template <class... Columns, class Callback, class... Args>
+    template <bool Checked, class... Columns, class Callback, class... Args>
+    void run(Statement& query, Callback&& callback, const Args&... args) {
+        std::lock_guard lock(mutex_);
+        check_transaction();
+        query.require_idle();
+        detail::Context ctx{db_.get(), query.sql_};
+        const auto& params = detail::parameters(args...);
+        constexpr auto count = std::tuple_size_v<std::decay_t<decltype(params)>>;
+        detail::check_count(ctx, query.parameter_count_, count);
+        if constexpr (sizeof...(Columns) > 0) {
+            // Both ALTER TABLE and PRAGMA count_changes can change the result shape of a write.
+            // Check the fresh statement before its first step can modify the database.
+            if (query.write_) {
+                query.stmt_ = detail::compile(ctx);
+                query.has_columns_ = sqlite3_column_count(query.stmt_.get()) != 0;
+            }
+            if (!query.has_columns_) {
+                ctx.fail("no result columns. Omit the result types or use RETURNING", SQLITE_MISMATCH);
+            }
+        }
+
+        // Keep recursive calls from resetting a running statement.
+        auto active = std::move(query.stmt_);
+        try {
+            detail::bind_all(ctx, active.get(), params);
+            detail::step<Checked, Columns...>(ctx, active.get(), callback, query.write_);
+            if (detail::may_borrow(params))
+                ctx.check(sqlite3_clear_bindings(active.get()), "clear bindings");
+        } catch (...) {
+            // Drop borrowed input even on a partial bind. Preserve the original exception.
+            sqlite3_reset(active.get());
+            sqlite3_clear_bindings(active.get());
+            query.stmt_ = std::move(active);
+            throw;
+        }
+        query.stmt_ = std::move(active);
+    }
+
+    template <bool Checked, class... Columns, class Callback, class... Args>
     void run(std::string_view sql, Callback&& callback, const Args&... args) {
         std::lock_guard lock(mutex_);
         detail::Context ctx{db_.get(), sql};
@@ -643,8 +854,11 @@ private:
                              SQLITE_MISMATCH);
                 }
             }
-            detail::bind_row(ctx, stmt.get(), params, offset, count);
-            detail::step<Columns...>(ctx, stmt.get(), callback);
+            detail::bind_slice(ctx, stmt.get(), params, offset, count);
+            const bool write = sizeof...(Columns) > 0 && !sqlite3_stmt_readonly(stmt.get());
+            detail::step<Checked, Columns...>(ctx, stmt.get(), callback, write);
+            if (count && detail::may_borrow(params))
+                ctx.check(sqlite3_clear_bindings(stmt.get()), "clear bindings");
             cache_.recycle(std::move(stmt));
             offset += count;
             ++ctx.statement;

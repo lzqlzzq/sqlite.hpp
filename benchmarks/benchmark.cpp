@@ -37,22 +37,41 @@ struct Digest {
                 static_cast<unsigned char>(label.front()) * 256u +
                 static_cast<unsigned char>(payload.back());
     }
+
+    void operator()(Id id, View label, sqlite::BlobView payload) {
+        (*this)(id, label, View(static_cast<const char*>(payload.data), payload.size));
+    }
 };
 
 struct Wrapper {
     sqlite::Connection db;
 
-    Wrapper() { db.execute(schema); }
+    explicit Wrapper(int flags) : db(":memory:", flags) { db.execute(schema); }
 
     void insert(const Inputs& rows) { db.executemany(insert_sql, rows); }
 
-    void lookup(const Inputs& rows, Digest& digest) {
-        for (const auto& row : rows) {
-            db.for_each<Id, View, View>(lookup_sql, digest, std::get<0>(row));
+    void lookup(const Inputs& rows, Digest& digest, View workload) {
+        if (workload == "lookup") {
+            for (const auto& row : rows)
+                db.for_each<Id, View, View>(lookup_sql, digest, std::get<0>(row));
+            return;
+        }
+        auto query = db.prepare(lookup_sql);
+        if (workload == "prepared") {
+            for (const auto& row : rows)
+                query.for_each<Id, View, View>(digest, std::get<0>(row));
+        } else {
+            for (const auto& row : rows)
+                query.for_each<Id, View, sqlite::BlobView>(sqlite::unchecked, digest, std::get<0>(row));
         }
     }
 
-    void stream(Digest& digest) { db.for_each<Id, View, View>(scan_sql, digest); }
+    void stream(Digest& digest, bool unchecked = false) {
+        if (unchecked)
+            db.for_each<Id, View, sqlite::BlobView>(sqlite::unchecked, scan_sql, digest);
+        else
+            db.for_each<Id, View, View>(scan_sql, digest);
+    }
 
     Results collect() { return db.execute<Id, std::string, std::string>(scan_sql); }
 };
@@ -91,9 +110,8 @@ class Native {
     }
 
 public:
-    Native() {
+    explicit Native(int flags) {
         sqlite3* raw = nullptr;
-        const int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
         const int rc = sqlite3_open_v2(":memory:", &raw, flags, nullptr);
         db.reset(raw);
         check(rc);
@@ -116,7 +134,7 @@ public:
         exec("COMMIT");
     }
 
-    void lookup(const Inputs& rows, Digest& digest) {
+    void lookup(const Inputs& rows, Digest& digest, View) {
         auto stmt = prepare(lookup_sql);
         for (const auto& row : rows) {
             check(sqlite3_bind_int64(stmt.get(), 1, std::get<0>(row)));
@@ -125,7 +143,7 @@ public:
         }
     }
 
-    void stream(Digest& digest) { read(prepare(scan_sql).get(), digest); }
+    void stream(Digest& digest, bool = false) { read(prepare(scan_sql).get(), digest); }
 
     Results collect() {
         Results out;
@@ -151,7 +169,7 @@ long peak_rss_kib() {
 }
 
 template <class Database>
-void run(View api, View workload, std::size_t size) {
+void run(View api, View workload, std::size_t size, View mode) {
     // Borrow slices of two stable buffers. Every 128-byte payload contains binary data.
     std::string letters(256, 'a');
     std::string binary(256, '\0');
@@ -166,9 +184,12 @@ void run(View api, View workload, std::size_t size) {
                           sqlite::as_blob(View(binary).substr(i % 128, 128)));
     }
 
-    Database db;
+    const bool lookup =
+        workload == "lookup" || workload == "prepared" || workload == "prepared_unchecked";
+    const int mutex = mode == "nomutex" ? SQLITE_OPEN_NOMUTEX : SQLITE_OPEN_FULLMUTEX;
+    Database db(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | mutex);
     if (workload != "insert") db.insert(rows);
-    if (workload == "lookup") std::shuffle(rows.begin(), rows.end(), std::mt19937(42));
+    if (lookup) std::shuffle(rows.begin(), rows.end(), std::mt19937(42));
 
     Results owned;
     Digest actual;
@@ -178,10 +199,10 @@ void run(View api, View workload, std::size_t size) {
     const auto start = Clock::now();
     if (workload == "insert")
         db.insert(rows);
-    else if (workload == "lookup")
-        db.lookup(rows, actual);
-    else if (workload == "stream")
-        db.stream(actual);
+    else if (lookup)
+        db.lookup(rows, actual, workload);
+    else if (workload == "stream" || workload == "stream_unchecked")
+        db.stream(actual, workload == "stream_unchecked");
     else if (workload == "collect")
         owned = db.collect();
     else
@@ -203,18 +224,23 @@ void run(View api, View workload, std::size_t size) {
     }
 
     std::cout << "api,workload,rows,elapsed_ns,peak_rss_kib,sqlite_base_bytes,sqlite_peak_bytes,digest,"
-                 "sqlite_version\n"
+                 "sqlite_version,mutex\n"
               << api << ',' << workload << ',' << size << ',' << elapsed.count() << ',' << rss << ','
-              << baseline << ',' << peak << ',' << actual.value << ',' << sqlite3_libversion() << '\n';
+              << baseline << ',' << peak << ',' << actual.value << ',' << sqlite3_libversion() << ','
+              << mode << '\n';
 }
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 4) {
+        if (argc != 4 && argc != 5) {
             throw std::invalid_argument(
-                "Usage: sqlite_hpp_benchmark native|hpp insert|lookup|stream|collect ROWS");
+                "Usage: sqlite_hpp_benchmark native|hpp insert|lookup|prepared|prepared_unchecked|"
+                "stream|stream_unchecked|collect ROWS [fullmutex|nomutex]");
         }
+        const View mode = argc == 5 ? argv[4] : "fullmutex";
+        if (mode != "fullmutex" && mode != "nomutex")
+            throw std::invalid_argument("Expected fullmutex or nomutex");
         const View api(argv[1]);
         const View count(argv[3]);
         unsigned size = 0;
@@ -223,9 +249,9 @@ int main(int argc, char** argv) {
         if (parsed.ec != std::errc{} || parsed.ptr != end || !size)
             throw std::invalid_argument("ROWS must be a positive integer");
         if (api == "native")
-            run<Native>(api, argv[2], size);
+            run<Native>(api, argv[2], size, mode);
         else if (api == "hpp")
-            run<Wrapper>(api, argv[2], size);
+            run<Wrapper>(api, argv[2], size, mode);
         else
             throw std::invalid_argument("Expected native or hpp");
     } catch (const std::exception& error) {

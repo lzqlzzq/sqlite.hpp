@@ -43,7 +43,7 @@ cmake --build build
 
 Option defaults depend on whether `sqlite.hpp` is the top-level CMake project or a subproject. Top-level builds also set `CMAKE_CXX_EXTENSIONS` to `OFF`.
 
-- `SQLITE_HPP_BUILD_EXAMPLES` builds [examples/quickstart.cpp](../examples/quickstart.cpp), [examples/streaming.cpp](../examples/streaming.cpp), and [examples/transactions.cpp](../examples/transactions.cpp) (`ON` at top level, `OFF` in a subproject).
+- `SQLITE_HPP_BUILD_EXAMPLES` builds [examples/quickstart.cpp](../examples/quickstart.cpp), [examples/streaming.cpp](../examples/streaming.cpp), [examples/prepared.cpp](../examples/prepared.cpp), and [examples/transactions.cpp](../examples/transactions.cpp) (`ON` at top level, `OFF` in a subproject).
 - `SQLITE_HPP_BUILD_BENCHMARKS` (`OFF` by default) is optional in all builds and compiles `sqlite_hpp_benchmark` as documented in the [benchmark guide](benchmarks.md).
 - `SQLITE_HPP_INSTALL` enables header and CMake package installation (`ON` at top level, `OFF` in a subproject).
 - `BUILD_TESTING` comes from `CTest` (`ON` by default) and adds `tests/` only when `sqlite.hpp` is the top-level project.
@@ -58,6 +58,7 @@ Run the example executables from the build tree, and run `ctest` from inside `bu
 ./build/examples/sqlite_hpp_quickstart
 ./build/examples/sqlite_hpp_streaming
 ./build/examples/sqlite_hpp_transactions
+./build/examples/sqlite_hpp_prepared
 (cd build && ctest --output-on-failure)
 ```
 

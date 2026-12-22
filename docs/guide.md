@@ -6,7 +6,9 @@ The snippets below share one `db` and run in order. Put the statements inside `m
 
 ## Opening a Connection
 
-`sqlite::Connection` owns one SQLite database handle. The default constructor opens a private in-memory database at `sqlite::DATABASE_PATH` (`":memory:"`) with `SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE`. Custom open flags such as `SQLITE_OPEN_READONLY` can be passed as the second argument. Every connection adds `SQLITE_OPEN_FULLMUTEX` and serializes operations with an internal recursive mutex.
+`sqlite::Connection` owns the SQLite handle and defaults to `sqlite::DATABASE_PATH` (`":memory:"`) with `SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE`. A second argument accepts custom open flags such as `SQLITE_OPEN_READONLY`. The wrapper requests `SQLITE_OPEN_FULLMUTEX` by default.
+
+To avoid a second layer of locking, pass `SQLITE_OPEN_NOMUTEX`. For example, use `sqlite::Connection db("app.db", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX);`. The wrapper still serializes operations on that connection with a recursive mutex. Passing both mutex flags throws `SQLITE_MISUSE`. Follow [SQLite's threading rules](https://www.sqlite.org/threadsafe.html). If SQLite runs in single-thread mode, use it from one thread only.
 
 `Connection` is non-copyable and non-movable and closes its handle on destruction. Passing a filename with an embedded NUL byte throws `sqlite::SqliteError` with `SQLITE_MISUSE`.
 
@@ -57,7 +59,7 @@ db.for_each<std::int64_t, std::string_view>(
     });
 ```
 
-The wrapper borrows text and BLOB inputs via [`SQLITE_STATIC`](https://www.sqlite.org/c3ref/bind_blob.html). SQLite may still copy buffers internally. Two lifetime rules apply to every query and batch call.
+The wrapper borrows text and BLOB inputs via [`SQLITE_STATIC`](https://www.sqlite.org/c3ref/bind_blob.html). SQLite may still copy buffers internally. Follow these lifetime rules for queries. See [batch execution](#batch-execution-and-transactions) for iterator lifetimes.
 
 - Keep the SQL string and all bound input buffers (`std::string`, `std::string_view`, C strings, `sqlite::Blob`, and `sqlite::BlobView`) alive and unchanged until the outer call returns, even while a `for_each` callback executes.
 - `std::string_view` and `sqlite::BlobView` arguments passed into a `for_each` callback expire when that callback invocation returns. Copy them into `std::string` or `sqlite::Blob` to keep the data.
@@ -65,6 +67,8 @@ The wrapper borrows text and BLOB inputs via [`SQLITE_STATIC`](https://www.sqlit
 On SQLite 3.35 and newer, write statements with `RETURNING` modify the database on the first step before returned columns are converted to C++ types. A runtime type mismatch or integer range error while reading returned rows throws after the write has already occurred. Run typed `INSERT ... RETURNING`, `UPDATE ... RETURNING`, and `DELETE ... RETURNING` statements with `db.execute_transaction<Columns...>(...)` so conversion failures roll back the write.
 
 ## Type Mapping, Nullability, and Numeric Limits
+
+The table and validation rules below describe the default checked mode.
 
 | C++ Type | Bound SQLite Type | Accepted Column Types |
 | --- | --- | --- |
@@ -95,11 +99,58 @@ SQL `NULL` is distinct from empty text or an empty `BLOB`. Reading `NULL` into a
 
 SQLite stores integers as signed 64-bit values. Binding an unsigned 64-bit integer greater than `9223372036854775807` (`INT64_MAX`) throws `SQLITE_RANGE`. Reading an `INTEGER` column outside the minimum and maximum of the requested C++ integral type also throws `SQLITE_RANGE`.
 
+## Prepared Statements
+
+`db.prepare(sql)` accepts exactly one SQL statement on an lvalue connection. It copies the SQL once and returns a move-constructible `sqlite::Connection::Statement`. Keep the connection alive until the statement is destroyed.
+
+- `stmt.execute<T...>(args...)` returns owned rows.
+- `stmt.execute(args...)` discards output.
+- `stmt.for_each<T...>(callback, args...)` streams rows.
+
+Each run binds all parameters. Keep input buffers alive and unchanged until the call returns. Each callback view expires when the callback returns. You can reuse a statement after an SQLite error or callback exception. A callback can run other queries on the connection. Recursive use of the same active statement throws `SQLITE_MISUSE`. See [examples/prepared.cpp](../examples/prepared.cpp) for a complete program.
+
+For typed writes, the wrapper prepares the SQL again before each execution. This lets it check the current result width before the write, even after a schema change affects `RETURNING *`. Use a transaction if a conversion error must roll back the write.
+
+When you know the expected row count, call `reserve` on your own vector before `for_each`. The wrapper never issues a hidden `COUNT` query.
+
+```cpp
+auto qty_stmt = db.prepare("SELECT id, name FROM items WHERE qty >= ?");
+auto stocked = qty_stmt.execute<int, std::string>(5);
+
+std::vector<std::string> names;
+names.reserve(3); // The example inserted three rows.
+qty_stmt.for_each<int, std::string_view>(
+    [&](int, std::string_view name) { names.emplace_back(name); }, 1);
+
+auto edit_stmt = db.prepare("UPDATE items SET qty = qty + ? WHERE id = ?");
+edit_stmt.execute(2, 1);
+edit_stmt.execute(3, 2);
+```
+
+## Unchecked Reads
+
+Typed reads validate storage classes and integer bounds by default. Pass `sqlite::unchecked` as the first argument to skip these checks for a single call. Use it before the SQL in `db.execute<T...>`, `db.for_each<T...>` and `db.execute_transaction<T...>`. On a prepared statement, use it before the parameters in `execute<T...>` or before the callback in `for_each<T...>`.
+
+Guarantee that each numeric value fits its C++ type. Use `std::string` or `std::string_view` for `TEXT` and `sqlite::Blob` or `sqlite::BlobView` for `BLOB`. Use `std::optional<T>` for nullable columns. It still checks for `NULL` once per column. Unexpected input can silently change values through SQLite conversions or narrowing. Parameter checks, result width checks and SQLite errors still apply.
+
+```cpp
+auto fast_rows = db.execute<int, std::string>(
+    sqlite::unchecked, "SELECT id, name FROM items WHERE qty >= ?", 1);
+
+int total_qty = 0;
+auto scan_stmt = db.prepare("SELECT qty, note FROM items WHERE qty >= ?");
+scan_stmt.for_each<int, std::optional<std::string_view>>(
+    sqlite::unchecked,
+    [&](int qty, std::optional<std::string_view>) { total_qty += qty; }, 0);
+```
+
 ## Batch Execution and Transactions
 
 `db.executemany(sql, rows)` prepares a single SQL statement, runs it for every element in `rows`, and discards any result rows. Passing multiple statements throws `SQLITE_MISUSE`. Supply explicit parameter types with `db.executemany<Args...>(sql, {{...}})` to pass a braced list of tuple rows.
 
 The range overload accepts `std::tuple`, `std::pair`, or `std::array` elements. The range must support iteration through a const reference. The wrapper uses the same `begin(rows)` lookup for row type deduction and iteration. It supports free `begin` and `end` functions through argument-dependent lookup, with `std::begin` and `std::end` as fallbacks. It checks the statement parameter count even when `rows` is empty.
+
+`executemany` requires borrowed `TEXT` and `BLOB` bytes to stay valid until SQLite rebinds that slot, clears the bindings or finalizes the statement. [Resetting a statement](https://www.sqlite.org/c3ref/reset.html) retains the bindings. `std::vector`, `std::array` and built-in array batches reuse bindings across rows with a full rebind per row and clear bindings at the end. Other ranges release bindings before advancing the iterator to support iterators yielding temporary rows, while views in each row must still reference valid memory during execution.
 
 `db.transaction()` requires an lvalue `Connection`. It locks the connection mutex, runs `BEGIN IMMEDIATE`, and returns a non-copyable `sqlite::Connection::Transaction` guard. Call `tx.commit()` to save changes or `tx.rollback()` to abort early. The destructor attempts rollback if the transaction remains open. Use the guard on the thread that created it. Starting a second manual `transaction()` on the same connection, or calling `commit()` or `rollback()` on a finished guard, throws `SQLITE_MISUSE`.
 

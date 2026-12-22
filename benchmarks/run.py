@@ -7,20 +7,24 @@ import sys
 from pathlib import Path
 from statistics import median
 
-WORKLOADS = ("insert", "lookup", "stream", "collect")
+WORKLOADS = (
+    "insert", "lookup", "prepared", "prepared_unchecked",
+    "stream", "stream_unchecked", "collect",
+)
 
 
-def sample(executable, api, workload, rows):
-    command = [executable, api, workload, str(rows)]
+def sample(executable, api, workload, rows, mutex):
+    command = [executable, api, workload, str(rows), mutex]
     output = subprocess.check_output(command, text=True)
     (record,) = csv.DictReader(output.splitlines())
-    if (record["api"], record["workload"], int(record["rows"])) != (api, workload, rows):
+    actual = (record["api"], record["workload"], int(record["rows"]), record["mutex"])
+    if actual != (api, workload, rows, mutex):
         raise ValueError(f"Unexpected result from {command}")
     return record
 
 
 def summarize(samples, rows):
-    print(f"SQLite {samples[0]['sqlite_version']}, {rows:,} rows per sample")
+    print(f"SQLite {samples[0]['sqlite_version']}, {samples[0]['mutex']}, {rows:,} rows per sample")
     print("| Workload | Native ns/row | hpp ns/row | Paired time change | "
           "Native RSS MiB | hpp RSS MiB | Native SQLite KiB | hpp SQLite KiB |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
@@ -45,6 +49,7 @@ def main():
     parser.add_argument("executable", type=Path)
     parser.add_argument("--rows", type=int, default=100_000)
     parser.add_argument("--rounds", type=int, default=10)
+    parser.add_argument("--mutex", choices=("fullmutex", "nomutex"), default="fullmutex")
     parser.add_argument("--csv", type=Path, help="save the individual samples")
     args = parser.parse_args()
     if args.rows < 1 or args.rounds < 1:
@@ -55,7 +60,7 @@ def main():
     for i in range(args.rounds):
         order = ("native", "hpp") if i % 2 == 0 else ("hpp", "native")
         for workload in WORKLOADS:
-            pair = [sample(executable, api, workload, args.rows) for api in order]
+            pair = [sample(executable, api, workload, args.rows, args.mutex) for api in order]
             if pair[0]["digest"] != pair[1]["digest"]:
                 sys.exit(f"{workload} digests differ in round {i + 1}")
             samples.extend({"round": i + 1, **r} for r in pair)
