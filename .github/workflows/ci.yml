@@ -3,6 +3,7 @@ name: sqlite.hpp (C++17)
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:
@@ -43,3 +44,48 @@ jobs:
           cmake -S tests/consumer -B build/embedded -DSQLITE_HPP_SOURCE_DIR="$PWD"
           cmake --build build/embedded --parallel 2
           ctest --test-dir build/embedded --output-on-failure
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish the tested header and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          # A tag can move while the test matrix is running.
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)
+          if [[ "$commit" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::The remote tag no longer points to the tested commit."
+            exit 1
+          fi
+
+          # Include drafts left behind by an interrupted asset upload.
+          draft=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -r --arg tag "$tag" '.[] | select(.tag_name == $tag) | .draft')
+          if [[ -n "$draft" ]]; then
+            if [[ "$draft" == true ]]; then
+              echo "::error::A draft exists for this tag. Review it before retrying."
+              exit 1
+            fi
+            echo "Release already published. Leaving it unchanged."
+            exit 0
+          fi
+
+          cd include
+          sha256sum sqlite.hpp > SHA256SUMS
+          flags=()
+          if [[ "$tag" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$tag" sqlite.hpp SHA256SUMS \
+            --verify-tag --title "sqlite.hpp $tag" --generate-notes "${flags[@]}"
