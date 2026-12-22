@@ -74,6 +74,21 @@ On SQLite 3.35 and newer, write statements with `RETURNING` modify the database 
 | `std::optional<T>` | `NULL` or `*value` | `NULL` or `T` |
 | `nullptr`, `std::nullopt` | `NULL` | Parameter binding only |
 
+Construct `std::string_view` with an explicit length to include embedded NUL bytes in the view. Binding the plain view writes `TEXT`, while `sqlite::as_blob(view)` borrows the same bytes as `BLOB`. `sqlite::BlobView` remains available for v0.1.0 compatibility and strict `BLOB`-only reads.
+
+```cpp
+#include <iostream>
+
+constexpr std::string_view view("a\0b", 3);
+db.for_each<std::string_view, std::string_view>(
+    "SELECT typeof(?), typeof(?)",
+    [](std::string_view first, std::string_view second) {
+        std::cout << first << ' ' << second << '\n'; // text blob
+    },
+    view,
+    sqlite::as_blob(view));
+```
+
 SQL `NULL` is distinct from empty text or an empty `BLOB`. Reading `NULL` into a non-optional type throws `SQLITE_MISMATCH`. Binding an empty `std::string`, an empty `sqlite::Blob`, or `sqlite::BlobView{nullptr, 0}` stores a zero-length `TEXT` or `BLOB` value. Reading a zero-length `BLOB` returns an empty `Blob` or a `BlobView` with `size == 0`. Fixed-size `char[N]` arrays bind up to the first NUL byte or `N` bytes. Binding a `BlobView` with `data == nullptr` and nonzero `size` throws `SQLITE_MISUSE`.
 
 SQLite stores integers as signed 64-bit values. Binding an unsigned 64-bit integer greater than `9223372036854775807` (`INT64_MAX`) throws `SQLITE_RANGE`. Reading an `INTEGER` column outside the minimum and maximum of the requested C++ integral type also throws `SQLITE_RANGE`.
@@ -127,6 +142,6 @@ try {
 
 ## Migrating from the [original Gist](https://gist.github.com/lzqlzzq/26f0289120a975706479dddc96fe96b1)
 
-- String parameters (`std::string`, `std::string_view`, C strings, and `char[N]`) now bind as UTF-8 `TEXT`. The original Gist bound strings as `BLOB`, which bypassed SQLite text affinity and collations. Reading `std::string` or `std::string_view` accepts both `TEXT` and legacy `BLOB` columns as raw bytes so existing databases remain readable. Use `sqlite::BlobView{key.data(), key.size()}` to match a key stored as a BLOB.
+- String parameters (`std::string`, `std::string_view`, C strings, and `char[N]`) now bind as UTF-8 `TEXT`. The original Gist bound strings as `BLOB`, which bypassed SQLite text affinity and collations. Reading `std::string` or `std::string_view` accepts both `TEXT` and legacy `BLOB` columns as raw bytes so existing databases remain readable. Use `sqlite::as_blob(key)` to match a key stored as a BLOB.
 - Prefer `auto tx = db.transaction()` followed by `tx.commit()`. The legacy `getTranscationGuard()` auto-commits inside a `noexcept(false)` destructor when no exception is unwinding, which hides the commit call site when `COMMIT` fails.
 - The legacy misspelt APIs `db.execute_transcation(...)`, `sqlite::Connection::TranscationGuard`, and `db.getTranscationGuard()` remain available for source compatibility.

@@ -17,6 +17,14 @@ void run() {
     CHECK(scalar<string>(db, "SELECT ?", Blob{}).empty());
     CHECK(scalar<string>(db, "SELECT typeof(?)", string_view{}) == "text");
     CHECK(scalar<string>(db, "SELECT typeof(?)", BlobView{}) == "blob");
+    const string_view view(text);
+    CHECK(
+        db.execute<string, string>("SELECT typeof(?), typeof(?)", view, sqlite::as_blob(view)).at(0) ==
+        std::make_tuple("text", "blob"));
+    CHECK(scalar<string>(db, "SELECT hex(?)", sqlite::as_blob(view)) == "610062");
+    CHECK(scalar<string>(db, "SELECT typeof(?)", sqlite::as_blob({})) == "blob");
+    CHECK(scalar<Blob>(db, "SELECT ?", sqlite::as_blob({})).empty());
+    CHECK(scalar<Blob>(db, "SELECT ?", sqlite::as_blob(string_view("\0\x7f\xff", 3))) == blob);
     CHECK(scalar<Blob>(db, "SELECT ?", Blob{}).empty());
     CHECK(scalar<string>(db, "SELECT ?", string_view{}).empty());
     CHECK(scalar<optional<string>>(db, "SELECT ?", optional<string>("hello")) == "hello");

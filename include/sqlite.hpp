@@ -27,11 +27,16 @@ namespace sqlite {
 inline constexpr std::string_view DATABASE_PATH = ":memory:";
 using Blob = std::vector<std::uint8_t>;
 
-/// A borrowed byte range. A zero-size range represents an empty BLOB.
+/// Explicit BLOB binding or a strict BLOB-only result. Prefer std::string_view for general reads.
 struct BlobView {
     const void* data = nullptr;
     std::size_t size = 0;
 };
+
+/// Bind the same bytes as BLOB. The caller keeps the buffer alive through the database call.
+[[nodiscard]] constexpr BlobView as_blob(std::string_view bytes) noexcept {
+    return {bytes.data(), bytes.size()};
+}
 
 class SqliteError : public std::runtime_error {
 public:
@@ -131,8 +136,9 @@ void bind(const Context& ctx, sqlite3_stmt* stmt, int index, const T& value) {
         }
         rc = sqlite3_bind_blob64(stmt, index, value.size ? value.data : "", value.size, SQLITE_STATIC);
     } else {
-        static_assert(unsupported<T>, "Unsupported SQLite parameter. Use a number, string, Blob, "
-                                      "BlobView, nullptr or std::optional<T>.");
+        static_assert(unsupported<T>,
+                      "Unsupported SQLite parameter. Use a number, string, sqlite::Blob, "
+                      "sqlite::as_blob(view), nullptr or std::optional<T>.");
     }
     ctx.check(rc, "bind", index);
 }
@@ -150,6 +156,20 @@ inline const char* type_name(int type) {
     default:
         return "NULL";
     }
+}
+
+// Use the native accessor to avoid converting binary data to NUL-terminated text.
+inline std::string_view column_view(const Context& ctx, sqlite3_stmt* stmt, int col, int type) {
+    const void* data =
+        type == SQLITE_BLOB ? sqlite3_column_blob(stmt, col) : sqlite3_column_text(stmt, col);
+    if (!data) {
+        // SQLite returns a null pointer for a zero-length BLOB and on allocation failure.
+        if (type == SQLITE_TEXT || sqlite3_errcode(ctx.db) == SQLITE_NOMEM) {
+            ctx.check(SQLITE_NOMEM, "read column");
+        }
+        return {};
+    }
+    return {static_cast<const char*>(data), static_cast<std::size_t>(sqlite3_column_bytes(stmt, col))};
 }
 
 template <class T>
@@ -182,27 +202,14 @@ T read(const Context& ctx, sqlite3_stmt* stmt, int col) {
         return static_cast<T>(sqlite3_column_double(stmt, col));
     } else if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, std::string_view>) {
         if (type != SQLITE_TEXT && type != SQLITE_BLOB) mismatch("TEXT or BLOB");
-        // Read legacy BLOB strings as bytes. Asking SQLite for TEXT can add a terminator.
-        if (type == SQLITE_BLOB) {
-            const auto bytes = read<BlobView>(ctx, stmt, col);
-            if (bytes.size == 0) return {};
-            return T(static_cast<const char*>(bytes.data), bytes.size);
-        }
-        const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(stmt, col));
-        if (!text) ctx.check(SQLITE_NOMEM, "read text");
-        return T(text, static_cast<std::size_t>(sqlite3_column_bytes(stmt, col)));
+        return T(column_view(ctx, stmt, col, type));
     } else if constexpr (std::is_same_v<T, Blob> || std::is_same_v<T, BlobView>) {
         if (type != SQLITE_BLOB) mismatch("BLOB");
-        const auto* bytes = static_cast<const std::uint8_t*>(sqlite3_column_blob(stmt, col));
-        if (!bytes) {
-            if (sqlite3_errcode(ctx.db) == SQLITE_NOMEM) ctx.check(SQLITE_NOMEM, "read blob");
-            return {};
-        }
-        const auto size = static_cast<std::size_t>(sqlite3_column_bytes(stmt, col));
+        const auto bytes = column_view(ctx, stmt, col, type);
         if constexpr (std::is_same_v<T, BlobView>)
-            return {bytes, size};
+            return as_blob(bytes);
         else
-            return Blob(bytes, bytes + size);
+            return Blob(bytes.begin(), bytes.end());
     } else {
         static_assert(unsupported<T>, "Unsupported SQLite column. Use a number, std::string, "
                                       "sqlite::Blob or std::optional<T>.");

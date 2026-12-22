@@ -58,18 +58,22 @@ int main() {
     db.execute("INSERT INTO t VALUES(?, ?)", text, blob);
     db.execute("INSERT INTO t VALUES(?, ?)", std::string_view(text),
                sqlite::BlobView{blob.data(), blob.size()});
+    const std::string_view bytes(text.data() + 1, text.size() - 1);
+    input_blob = bytes.data();
+    db.execute("INSERT INTO t VALUES(?, ?)", text, sqlite::as_blob(bytes));
 
     int rows = 0;
-    db.for_each<std::string_view, sqlite::BlobView>(
-        "SELECT s, b FROM t", [&](std::string_view s, sqlite::BlobView b) {
+    db.for_each<std::string_view, std::string_view>(
+        "SELECT s, b FROM t ORDER BY rowid", [&](std::string_view s, std::string_view b) {
             borrowed &= s.data() == reinterpret_cast<const char*>(output_text);
-            borrowed &= b.data == output_blob && s.size() == text.size() && b.size == blob.size();
+            borrowed &= b.data() == output_blob && s.size() == text.size();
+            borrowed &= b.size() == (rows < 3 ? blob.size() : bytes.size());
             ++rows;
         });
 
-    if (!borrowed || text_binds != 3 || blob_binds != 3 || rows != 3) {
+    if (!borrowed || text_binds != 4 || blob_binds != 4 || rows != 4) {
         std::cerr << "Unexpected copy or missing observation at the SQLite API boundary\n";
         return 1;
     }
-    std::cout << "Verified 6 borrowed inputs and 6 borrowed result columns\n";
+    std::cout << "Verified 8 borrowed inputs and 8 borrowed result columns\n";
 }

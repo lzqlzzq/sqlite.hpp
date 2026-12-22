@@ -1,6 +1,5 @@
 #include "support.hpp"
 
-#include <cstring>
 #include <memory>
 
 namespace test {
@@ -19,17 +18,34 @@ void run() {
         string_view{}, Blob{});
     CHECK(seen == 2);
 
+    constexpr string_view payload("a\0\xff", 3);
+    seen = 0;
+    db.for_each<optional<string_view>>(
+        "SELECT ? UNION ALL SELECT ? UNION ALL SELECT NULL",
+        [&](optional<string_view> bytes) {
+            ++seen;
+            if (seen == 1) CHECK(bytes && *bytes == payload);
+            if (seen == 2) CHECK(bytes && bytes->empty());
+            if (seen == 3) CHECK(!bytes);
+        },
+        sqlite::as_blob(payload), sqlite::as_blob({}));
+    CHECK(seen == 3);
+    expect_error(SQLITE_MISMATCH, "expected BLOB", [&] {
+        db.for_each<BlobView>(
+            "SELECT ?", [](BlobView) {}, string_view("text"));
+    });
+
     const string text(4096, 'X');
     const Blob bytes{0, 5, 7, 0};
     const auto sql = "SELECT ?1, ?2 UNION ALL SELECT ?1, ?2";
     seen = 0;
-    db.for_each<string_view, BlobView>(
+    db.for_each<string_view, string_view>(
         sql,
-        [&](string_view s, BlobView b) {
+        [&](string_view s, string_view b) {
             auto nested = db.execute<string, Blob>(sql, "inner", Blob{1});
             CHECK(nested.size() == 2 && std::get<0>(nested[0]) == "inner");
-            CHECK(s == text && b.size == bytes.size());
-            CHECK(std::memcmp(b.data, bytes.data(), b.size) == 0);
+            CHECK(s == text);
+            CHECK(b == string_view("\0\x05\x07\0", 4));
             ++seen;
         },
         text, bytes);

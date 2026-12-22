@@ -54,10 +54,11 @@ want every matching row returned together as owning values. Use `for_each<Ts...>
 when you want to process one row at a time in a callback as SQLite steps
 through the result set.
 
-Borrowed views such as `std::string_view` and `sqlite::BlobView` stay valid only
-during the current `for_each` callback invocation. Copy any value that must
-outlive the row. Keep SQL text and bound input buffers alive and unchanged until
-the database call returns.
+Pass a plain `std::string_view` argument to write `TEXT` values. Use
+`sqlite::as_blob(view)` to borrow the same bytes as a `BLOB`. Keep all input SQL
+strings and bound buffers alive and unchanged until the call completes. In
+`for_each` callbacks, `std::string_view` reads both `TEXT` and `BLOB` columns.
+Copy any data you need to keep after the callback returns.
 
 ## CMake
 
