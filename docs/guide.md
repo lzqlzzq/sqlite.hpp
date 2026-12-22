@@ -19,7 +19,9 @@ sqlite::Connection file_db("app.db");
 
 ## SQL Scripts and Parameter Binding
 
-Omitting column template arguments in `db.execute(sql, args...)` runs one or more SQL statements separated by semicolons and discards all result rows. SQLite parses statement boundaries directly, including comments and semicolons inside string literals or `CREATE TRIGGER` bodies. Empty scripts and SQL strings with embedded NUL bytes throw `SQLITE_MISUSE`, and SQL exceeding `INT_MAX` bytes throws `SQLITE_TOOBIG`.
+Omitting column template arguments in `db.execute(sql, args...)` runs one or more semicolon-separated SQL statements to completion, discards all result rows, and returns `void`. SQLite parses statement boundaries directly, including comments and semicolons inside string literals or `CREATE TRIGGER` bodies.
+
+Empty scripts and SQL strings with embedded NUL bytes throw `SQLITE_MISUSE`. For an embedded NUL, the error reports the zero-based byte offset of the first NUL and omits the SQL preview. SQL exceeding `INT_MAX` bytes throws `SQLITE_TOOBIG`.
 
 Positional parameter slots (`?`) consume arguments in order across every statement in the script. Pass parameters as separate arguments or as one `std::tuple`. Repeated named placeholders share a slot within one statement. Numbered placeholders such as `?3` require all slots through the highest index. A mismatch between total parameter slots and supplied arguments throws `SQLITE_RANGE`. Multi-statement scripts run one statement at a time in autocommit mode unless a transaction is active. Use `db.execute_transaction` when a script must commit or roll back as one unit. See [examples/quickstart.cpp](../examples/quickstart.cpp) for a complete walkthrough.
 
@@ -95,7 +97,9 @@ SQLite stores integers as signed 64-bit values. Binding an unsigned 64-bit integ
 
 ## Batch Execution and Transactions
 
-`db.executemany(sql, rows)` prepares one SQL statement and runs it for every element in `rows`, discarding any result columns. Passing multiple statements throws `SQLITE_MISUSE`. `rows` can be any range of `std::tuple`, `std::pair`, or `std::array` elements matching the parameter count. `db.executemany<Args...>(sql, vector_of_tuples)` also accepts braced tuple lists.
+`db.executemany(sql, rows)` prepares a single SQL statement, runs it for every element in `rows`, and discards any result rows. Passing multiple statements throws `SQLITE_MISUSE`. Supply explicit parameter types with `db.executemany<Args...>(sql, {{...}})` to pass a braced list of tuple rows.
+
+The range overload accepts `std::tuple`, `std::pair`, or `std::array` elements. The range must support iteration through a const reference. The wrapper uses the same `begin(rows)` lookup for row type deduction and iteration. It supports free `begin` and `end` functions through argument-dependent lookup, with `std::begin` and `std::end` as fallbacks. It checks the statement parameter count even when `rows` is empty.
 
 `db.transaction()` requires an lvalue `Connection`. It locks the connection mutex, runs `BEGIN IMMEDIATE`, and returns a non-copyable `sqlite::Connection::Transaction` guard. Call `tx.commit()` to save changes or `tx.rollback()` to abort early. The destructor attempts rollback if the transaction remains open. Use the guard on the thread that created it. Starting a second manual `transaction()` on the same connection, or calling `commit()` or `rollback()` on a finished guard, throws `SQLITE_MISUSE`.
 
@@ -118,7 +122,28 @@ tx.commit();
 
 An active `Transaction` holds the recursive mutex on `db` until `commit()`, `rollback()`, or destruction. Other threads sharing `db` wait until the transaction ends. The owning thread can continue running statements on `db`, including inside `for_each` callbacks. The `Connection` must outlive every `Transaction` created from it.
 
-SQLite conflict clauses such as `ON CONFLICT ROLLBACK` can end the active transaction automatically during a step. When SQLite returns to autocommit mode on its own, `tx.rollback()` and the `Transaction` destructor release the lock cleanly, and calling `tx.commit()` throws `sqlite::SqliteError`.
+### Recovering from an Automatic Rollback
+
+Statements such as `INSERT OR ROLLBACK` can cause SQLite to roll back the entire transaction, even inside a savepoint. The original operation throws `sqlite::SqliteError` with the underlying error code. If a guard still holds the connection after SQLite returns to autocommit mode, further statements, new transactions, and `commit()` fail with primary code `SQLITE_ABORT` and extended code `SQLITE_ABORT_ROLLBACK`. This prevents a later write from committing outside the transaction.
+
+If a `for_each` callback catches the original error and leaves the guard open, `for_each` stops as soon as the callback returns. It reports `SQLITE_ABORT_ROLLBACK` even on the last row. Call `rollback()` on the affected guard or let it leave scope before using the connection again.
+
+```cpp
+{
+    auto guard = db.transaction();
+    try {
+        // Item 1 already exists. The conflict also rolls back the outer transaction.
+        db.execute_transaction(
+            "INSERT OR ROLLBACK INTO items (id, name, qty) VALUES (?, ?, ?)",
+            1, "duplicate", 1);
+    } catch (const sqlite::SqliteError& err) {
+        if (err.code() != SQLITE_CONSTRAINT) throw;
+        guard.rollback();
+    }
+}
+```
+
+If a deferred foreign key check fails at `commit()` and SQLite keeps the transaction open, you can repair the rows and retry `commit()`.
 
 ## Diagnostics and Error Codes
 
@@ -138,6 +163,16 @@ try {
     (void)extended;
     (void)msg;
 }
+```
+
+## Migrating from v0.1.0
+
+Calling `db.execute(...)`, `db.execute_transaction(...)`, or legacy `db.execute_transcation(...)` without result column types now returns `void`. In v0.1.0, these calls returned an always-empty `std::vector<std::tuple<>>`. Remove assignments and container checks on untyped calls. If you need rows, specify the column types. Typed calls still return `std::vector<std::tuple<Columns...>>`.
+
+```cpp
+// v0.1.0 allowed auto empty = db.execute("DELETE FROM items WHERE qty = 0");
+db.execute("DELETE FROM items WHERE qty = 0");
+auto ids = db.execute<std::int64_t>("SELECT id FROM items");
 ```
 
 ## Migrating from the [original Gist](https://gist.github.com/lzqlzzq/26f0289120a975706479dddc96fe96b1)

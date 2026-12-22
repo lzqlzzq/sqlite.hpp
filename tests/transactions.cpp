@@ -2,6 +2,35 @@
 
 namespace test {
 
+namespace {
+struct BatchRange {
+    std::vector<std::pair<int, string>> rows;
+
+    auto begin() { return rows.begin(); }
+    auto end() { return rows.end(); }
+};
+
+// Only the free functions support const iteration. Range-for would pick the mutable members.
+auto begin(const BatchRange& batch) {
+    return batch.rows.begin();
+}
+auto end(const BatchRange& batch) {
+    return batch.rows.end();
+}
+} // namespace
+
+void batch_ranges() {
+    Connection db;
+    db.execute("CREATE TABLE t(id INTEGER, name TEXT)");
+    const auto insert = "INSERT INTO t VALUES(?, ?)";
+    db.executemany(insert, BatchRange{{{1, "one"}, {2, "two"}}});
+    db.executemany(insert, BatchRange{});
+    CHECK(scalar<string>(db, "SELECT name FROM t WHERE id=2") == "two");
+    CHECK(scalar<int>(db, "SELECT count(*) FROM t") == 2);
+    expect_error(SQLITE_RANGE, "expected 1 parameter(s), got 2",
+                 [&] { db.executemany("SELECT ?", BatchRange{}); });
+}
+
 void batch_and_transactions() {
     Connection db;
     db.execute("CREATE TABLE t(value TEXT UNIQUE)");
@@ -112,19 +141,65 @@ void nested_operations() {
     }
     CHECK(count() == 0);
     db.executemany<int, string>(insert, {{1, "one"}, {2, "two"}});
-    {
-        auto tx = db.transaction();
-        db.execute(insert, 3, "three");
-        expect_error(SQLITE_CONSTRAINT, "step",
-                     [&] { db.execute("INSERT OR ROLLBACK INTO items VALUES(1, 'duplicate')"); });
-        tx.rollback();
-    }
     CHECK(count() == 2);
 }
 
+void automatic_rollback() {
+    Connection db;
+    db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES(1)");
+    const auto insert = "INSERT INTO t VALUES(?)";
+    const auto conflict = "INSERT OR ROLLBACK INTO t VALUES(?)";
+    {
+        auto tx = db.transaction();
+        db.execute(insert, 2);
+        expect_error(SQLITE_CONSTRAINT, "step", [&] { db.execute(conflict, 1); });
+
+        // SQLite is back in autocommit. A stray write here would survive tx.rollback().
+        auto error = expect_error(SQLITE_ABORT, "rollback()", [&] { db.execute(insert, 3); });
+        CHECK(error.extended_code() == SQLITE_ABORT_ROLLBACK);
+        expect_error(SQLITE_ABORT, "rollback()", [&] { db.execute<int>("SELECT 1"); });
+        expect_error(SQLITE_ABORT, "rollback()", [&] { db.execute_transaction(insert, 4); });
+        expect_error(SQLITE_ABORT, "rollback()", [&] { db.executemany<int>(insert, {{5}}); });
+        expect_error(SQLITE_ABORT, "rollback()", [&] { auto nested = db.transaction(); });
+        expect_error(SQLITE_ABORT, "rollback()", [&] { tx.commit(); });
+        tx.rollback();
+        expect_error(SQLITE_MISUSE, "already finished", [&] { tx.commit(); });
+        CHECK(scalar<int>(db, "SELECT count(*) FROM t") == 1);
+    }
+    {
+        auto tx = db.transaction();
+        db.execute(insert, 2);
+        // OR ROLLBACK also removes the outer transaction behind a batch savepoint.
+        expect_error(SQLITE_CONSTRAINT, "batch row 2", [&] {
+            db.executemany<int>(conflict, {{3}, {1}});
+        });
+        expect_error(SQLITE_ABORT, "rollback()", [&] { db.execute(insert, 4); });
+    }
+    CHECK(scalar<int>(db, "SELECT count(*) FROM t") == 1);
+    for (auto query : {"SELECT 1", "SELECT 1 UNION ALL SELECT 2; INSERT INTO t VALUES(3)"}) {
+        auto tx = db.transaction();
+        // Stop immediately, even if the callback catches the conflict on the last row.
+        int calls = 0;
+        auto error = expect_error(SQLITE_ABORT, "rollback()", [&] {
+            db.for_each<int>(query, [&](int id) {
+                if (++calls == 1) {
+                    expect_error(SQLITE_CONSTRAINT, "step",
+                                 [&] { db.execute_transaction(conflict, id); });
+                }
+            });
+        });
+        CHECK(calls == 1);
+        CHECK(error.extended_code() == SQLITE_ABORT_ROLLBACK);
+    }
+    db.execute_transaction(insert, 2);
+    CHECK(scalar<int>(db, "SELECT sum(id) FROM t") == 3);
+}
+
 void run() {
+    batch_ranges();
     batch_and_transactions();
     nested_operations();
+    automatic_rollback();
     rollback_on_callback_failure();
 }
 

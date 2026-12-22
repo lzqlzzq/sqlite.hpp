@@ -61,6 +61,8 @@ int main() {
     const std::string_view bytes(text.data() + 1, text.size() - 1);
     input_blob = bytes.data();
     db.execute("INSERT INTO t VALUES(?, ?)", text, sqlite::as_blob(bytes));
+    db.execute("INSERT INTO t VALUES(?, ?)", std::optional{std::string_view(text)},
+               std::optional{sqlite::as_blob(bytes)});
 
     int rows = 0;
     db.for_each<std::string_view, std::string_view>(
@@ -71,9 +73,9 @@ int main() {
             ++rows;
         });
 
-    if (!borrowed || text_binds != 4 || blob_binds != 4 || rows != 4) {
+    if (!borrowed || text_binds != 5 || blob_binds != 5 || rows != 5) {
         std::cerr << "Unexpected copy or missing observation at the SQLite API boundary\n";
         return 1;
     }
-    std::cout << "Verified 8 borrowed inputs and 8 borrowed result columns\n";
+    std::cout << "Verified 10 borrowed inputs and 10 borrowed result columns\n";
 }

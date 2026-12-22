@@ -49,10 +49,14 @@ c++ -std=c++17 examples/quickstart.cpp -Iinclude -lsqlite3 -pthread -o quickstar
 
 ## Choosing execute or for_each
 
-Use `execute` for statements without result rows, or `execute<Ts...>` when you
-want every matching row returned together as owning values. Use `for_each<Ts...>`
-when you want to process one row at a time in a callback as SQLite steps
-through the result set.
+Use `db.execute(sql, args...)` to run statements or scripts. It discards any
+result rows and returns `void`. Use `db.execute<Columns...>(sql, args...)` to
+collect owned rows in a `std::vector<std::tuple<Columns...>>`. Use
+`db.for_each<Columns...>(sql, callback, args...)` to stream rows one at a time
+to a callback.
+
+If you assign the result of an untyped call in v0.1.0, see the
+[migration guide](docs/guide.md#migrating-from-v010).
 
 Pass a plain `std::string_view` argument to write `TEXT` values. Use
 `sqlite::as_blob(view)` to borrow the same bytes as a `BLOB`. Keep all input SQL

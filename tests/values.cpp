@@ -28,6 +28,9 @@ void run() {
     CHECK(scalar<Blob>(db, "SELECT ?", Blob{}).empty());
     CHECK(scalar<string>(db, "SELECT ?", string_view{}).empty());
     CHECK(scalar<optional<string>>(db, "SELECT ?", optional<string>("hello")) == "hello");
+    CHECK(scalar<Blob>(db, "SELECT ?", optional<Blob>(blob)) == blob);
+    CHECK(scalar<string>(db, "SELECT ?", optional<string_view>(view)) == text);
+    CHECK(scalar<string>(db, "SELECT typeof(?)", optional<BlobView>(sqlite::as_blob(view))) == "blob");
     CHECK(!scalar<optional<int>>(db, "SELECT ?", optional<int>{}));
     CHECK(!scalar<optional<string>>(db, "SELECT ?", static_cast<const char*>(nullptr)));
     CHECK(!scalar<optional<Blob>>(db, "SELECT ?", nullptr));
