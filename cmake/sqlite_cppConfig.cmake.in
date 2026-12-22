@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(SQLite3 @sqlite_cpp_min_sqlite@)
+find_dependency(Threads)
+
+include("${CMAKE_CURRENT_LIST_DIR}/sqlite_cppTargets.cmake")
+check_required_components(sqlite_cpp)

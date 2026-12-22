@@ -1,0 +1,11 @@
+BasedOnStyle: LLVM
+Standard: c++17
+ColumnLimit: 104
+IndentWidth: 4
+ContinuationIndentWidth: 4
+AccessModifierOffset: -4
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortFunctionsOnASingleLine: InlineOnly
+PointerAlignment: Left
+SortIncludes: Never
+AlwaysBreakTemplateDeclarations: Yes

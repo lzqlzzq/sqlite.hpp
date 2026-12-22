@@ -1,0 +1,7 @@
+foreach(example IN ITEMS quickstart streaming transactions)
+    add_executable(sqlite_cpp_${example} ${example}.cpp)
+    target_link_libraries(sqlite_cpp_${example} PRIVATE sqlite_cpp::sqlite_cpp)
+    if(sqlite_cpp_top_level AND BUILD_TESTING)
+        add_test(NAME example.${example} COMMAND sqlite_cpp_${example})
+    endif()
+endforeach()

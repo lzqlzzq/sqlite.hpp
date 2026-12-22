@@ -1,0 +1,132 @@
+# API Guide
+
+This guide covers the public C++17 interface in `<sqlite_cpp/database.hpp>`. See the [README](../README.md) for an overview and the [build guide](build.md) for CMake and compiler setup.
+
+The snippets below share one `db` and run in order. Put the statements inside `main()` and the includes at file scope. The update with `RETURNING` requires SQLite 3.35 or later. Error codes below refer to `sqlite::SqliteError::code()`.
+
+## Opening a Connection
+
+`sqlite::Connection` owns one SQLite database handle. The default constructor opens a private in-memory database at `sqlite::DATABASE_PATH` (`":memory:"`) with `SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE`. Custom open flags such as `SQLITE_OPEN_READONLY` can be passed as the second argument. Every connection adds `SQLITE_OPEN_FULLMUTEX` and serializes operations with an internal recursive mutex.
+
+`Connection` is non-copyable and non-movable and closes its handle on destruction. Passing a filename with an embedded NUL byte throws `sqlite::SqliteError` with `SQLITE_MISUSE`.
+
+```cpp
+#include <sqlite_cpp/database.hpp>
+
+sqlite::Connection db;
+sqlite::Connection file_db("app.db");
+```
+
+## SQL Scripts and Parameter Binding
+
+Omitting column template arguments in `db.execute(sql, args...)` runs one or more SQL statements separated by semicolons and discards all result rows. SQLite parses statement boundaries directly, including comments and semicolons inside string literals or `CREATE TRIGGER` bodies. Empty scripts and SQL strings with embedded NUL bytes throw `SQLITE_MISUSE`, and SQL exceeding `INT_MAX` bytes throws `SQLITE_TOOBIG`.
+
+Positional parameter slots (`?`) consume arguments in order across every statement in the script. Pass parameters as separate arguments or as one `std::tuple`. Repeated named placeholders share a slot within one statement. Numbered placeholders such as `?3` require all slots through the highest index. A mismatch between total parameter slots and supplied arguments throws `SQLITE_RANGE`. Multi-statement scripts run one statement at a time in autocommit mode unless a transaction is active. Use `db.execute_transaction` when a script must commit or roll back as one unit. See [examples/quickstart.cpp](../examples/quickstart.cpp) for a complete walkthrough.
+
+```cpp
+#include <tuple>
+
+db.execute(
+    "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, qty INTEGER, note TEXT);"
+    "INSERT INTO items (name, qty, note) VALUES (?, ?, ?);"
+    "INSERT INTO items (name, qty, note) VALUES (?, ?, ?);",
+    "wrench", 4, nullptr,
+    "pliers", 7, "insulated");
+
+auto item = std::make_tuple("hammer", 2, "steel");
+db.execute("INSERT INTO items (name, qty, note) VALUES (?, ?, ?)", item);
+```
+
+## Reading Rows and Lifetimes
+
+`db.execute<Columns...>(sql, args...)` collects rows from every result-producing statement in the script and returns `std::vector<std::tuple<Columns...>>`. Returned rows own their storage, so borrowed views (`std::string_view` and `sqlite::BlobView`, including `std::optional` views) are rejected at compile time. Calling typed `execute` on a script with zero result columns, or on any result statement whose column count differs from `sizeof...(Columns)`, throws `SQLITE_MISMATCH`.
+
+`db.for_each<Columns...>(sql, callback, args...)` streams results to `callback` with one argument per column. `for_each` accepts `std::string_view` and `sqlite::BlobView` for inspecting row data as borrowed views. Exceptions thrown by `callback` stop execution and propagate to the caller. The callback can issue another query on the same connection. It runs under the connection lock, so avoid waiting for another thread that needs the same connection. See [examples/streaming.cpp](../examples/streaming.cpp) for a streaming example.
+
+```cpp
+auto owned = db.execute<std::int64_t, std::string, std::optional<std::string>>(
+    "SELECT id, name, note FROM items WHERE qty >= ?", 3);
+
+std::vector<std::string> saved;
+db.for_each<std::int64_t, std::string_view>(
+    "SELECT id, name FROM items",
+    [&](std::int64_t id, std::string_view name) {
+        if (id == 1) saved.emplace_back(name);
+    });
+```
+
+The wrapper borrows text and BLOB inputs via [`SQLITE_STATIC`](https://www.sqlite.org/c3ref/bind_blob.html). SQLite may still copy buffers internally. Two lifetime rules apply to every query and batch call.
+
+- Keep the SQL string and all bound input buffers (`std::string`, `std::string_view`, C strings, `sqlite::Blob`, and `sqlite::BlobView`) alive and unchanged until the outer call returns, even while a `for_each` callback executes.
+- `std::string_view` and `sqlite::BlobView` arguments passed into a `for_each` callback expire when that callback invocation returns. Copy them into `std::string` or `sqlite::Blob` to keep the data.
+
+On SQLite 3.35 and newer, write statements with `RETURNING` modify the database on the first step before returned columns are converted to C++ types. A runtime type mismatch or integer range error while reading returned rows throws after the write has already occurred. Run typed `INSERT ... RETURNING`, `UPDATE ... RETURNING`, and `DELETE ... RETURNING` statements with `db.execute_transaction<Columns...>(...)` so conversion failures roll back the write.
+
+## Type Mapping, Nullability, and Numeric Limits
+
+| C++ Type | Bound SQLite Type | Accepted Column Types |
+| --- | --- | --- |
+| Integral types | Signed 64-bit `INTEGER` | `INTEGER` within `std::numeric_limits<T>` |
+| Floating-point types | `REAL` (`double`) | `REAL` or `INTEGER` |
+| `std::string`, `std::string_view` | UTF-8 `TEXT` | `TEXT` or `BLOB` |
+| `const char*`, `char*`, `char[N]` | UTF-8 `TEXT` (`NULL` for a null pointer) | Read with `std::string` or `std::string_view` |
+| `sqlite::Blob`, `sqlite::BlobView` | `BLOB` | `BLOB` |
+| `std::optional<T>` | `NULL` or `*value` | `NULL` or `T` |
+| `nullptr`, `std::nullopt` | `NULL` | Parameter binding only |
+
+SQL `NULL` is distinct from empty text or an empty `BLOB`. Reading `NULL` into a non-optional type throws `SQLITE_MISMATCH`. Binding an empty `std::string`, an empty `sqlite::Blob`, or `sqlite::BlobView{nullptr, 0}` stores a zero-length `TEXT` or `BLOB` value. Reading a zero-length `BLOB` returns an empty `Blob` or a `BlobView` with `size == 0`. Fixed-size `char[N]` arrays bind up to the first NUL byte or `N` bytes. Binding a `BlobView` with `data == nullptr` and nonzero `size` throws `SQLITE_MISUSE`.
+
+SQLite stores integers as signed 64-bit values. Binding an unsigned 64-bit integer greater than `9223372036854775807` (`INT64_MAX`) throws `SQLITE_RANGE`. Reading an `INTEGER` column outside the minimum and maximum of the requested C++ integral type also throws `SQLITE_RANGE`.
+
+## Batch Execution and Transactions
+
+`db.executemany(sql, rows)` prepares one SQL statement and runs it for every element in `rows`, discarding any result columns. Passing multiple statements throws `SQLITE_MISUSE`. `rows` can be any range of `std::tuple`, `std::pair`, or `std::array` elements matching the parameter count. `db.executemany<Args...>(sql, vector_of_tuples)` also accepts braced tuple lists.
+
+`db.transaction()` requires an lvalue `Connection`. It locks the connection mutex, runs `BEGIN IMMEDIATE`, and returns a non-copyable `sqlite::Connection::Transaction` guard. Call `tx.commit()` to save changes or `tx.rollback()` to abort early. The destructor attempts rollback if the transaction remains open. Use the guard on the thread that created it. Starting a second manual `transaction()` on the same connection, or calling `commit()` or `rollback()` on a finished guard, throws `SQLITE_MISUSE`.
+
+`db.execute_transaction<Columns...>(sql, args...)` and `db.executemany(sql, rows)` run atomically. Outside an active transaction they execute `BEGIN IMMEDIATE` and `COMMIT`. Inside an active transaction they use an internal `SAVEPOINT`. A failed operation rolls back to this savepoint if SQLite keeps the outer transaction open. Keep transaction control SQL out of managed transactions. See [examples/transactions.cpp](../examples/transactions.cpp) for transaction and savepoint examples.
+
+```cpp
+#include <utility>
+#include <vector>
+
+std::vector<std::pair<std::string, int>> restock = {{"bolt", 10}, {"nut", 25}};
+db.executemany("INSERT INTO items (name, qty) VALUES (?, ?)", restock);
+db.executemany<std::string, int>(
+    "INSERT INTO items (name, qty) VALUES (?, ?)", {{"washer", 50}, {"screw", 80}});
+
+auto tx = db.transaction();
+auto updated = db.execute_transaction<int>(
+    "UPDATE items SET qty = qty + ? WHERE name = ? RETURNING qty", 5, "bolt");
+tx.commit();
+```
+
+An active `Transaction` holds the recursive mutex on `db` until `commit()`, `rollback()`, or destruction. Other threads sharing `db` wait until the transaction ends. The owning thread can continue running statements on `db`, including inside `for_each` callbacks. The `Connection` must outlive every `Transaction` created from it.
+
+SQLite conflict clauses such as `ON CONFLICT ROLLBACK` can end the active transaction automatically during a step. When SQLite returns to autocommit mode on its own, `tx.rollback()` and the `Transaction` destructor release the lock cleanly, and calling `tx.commit()` throws `sqlite::SqliteError`.
+
+## Diagnostics and Error Codes
+
+Database and validation failures throw `sqlite::SqliteError`, derived from `std::runtime_error`. Callback exceptions propagate unchanged. `err.code()` returns the primary 8-bit SQLite result code (`SQLITE_CONSTRAINT`, `SQLITE_MISMATCH`, `SQLITE_MISUSE`, `SQLITE_RANGE`, and others). `err.extended_code()` returns the full extended code such as `SQLITE_CONSTRAINT_UNIQUE`.
+
+SQL errors include a numeric code and up to 160 bytes of SQL. Statement, batch row, parameter and column positions start at 1 when present. The wrapper keeps placeholders intact. SQL literals and messages from SQLite may still contain sensitive information.
+
+```cpp
+try {
+    db.execute<std::string>("SELECT note FROM items WHERE name = ?", "wrench");
+} catch (const sqlite::SqliteError& err) {
+    int primary = err.code();           // SQLITE_MISMATCH (20)
+    int extended = err.extended_code(); // Extended SQLite result code
+    const char* msg = err.what();
+    // "SQLite 20, statement 1: read column 1 (note): expected TEXT or BLOB, got NULL. Use std::optional<T> for nullable columns [SELECT note FROM items WHERE name = ?]"
+    (void)primary;
+    (void)extended;
+    (void)msg;
+}
+```
+
+## Migrating from the [original Gist](https://gist.github.com/lzqlzzq/26f0289120a975706479dddc96fe96b1)
+
+- String parameters (`std::string`, `std::string_view`, C strings, and `char[N]`) now bind as UTF-8 `TEXT`. The original Gist bound strings as `BLOB`, which bypassed SQLite text affinity and collations. Reading `std::string` or `std::string_view` accepts both `TEXT` and legacy `BLOB` columns as raw bytes so existing databases remain readable. Use `sqlite::BlobView{key.data(), key.size()}` to match a key stored as a BLOB.
+- Prefer `auto tx = db.transaction()` followed by `tx.commit()`. The legacy `getTranscationGuard()` auto-commits inside a `noexcept(false)` destructor when no exception is unwinding, which hides the commit call site when `COMMIT` fails.
+- The legacy misspelt APIs `db.execute_transcation(...)`, `sqlite::Connection::TranscationGuard`, and `db.getTranscationGuard()` remain available for source compatibility.

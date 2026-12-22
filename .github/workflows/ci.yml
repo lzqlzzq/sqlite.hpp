@@ -1,0 +1,45 @@
+name: C++17
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    env:
+      CXX: ${{ matrix.compiler }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install SQLite development files
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev
+      - name: Build and test
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=17 \
+            -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wpedantic -Werror"
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure
+      - name: Test the relocated installation
+        run: |
+          cmake --install build --prefix "$RUNNER_TEMP/stage"
+          mv "$RUNNER_TEMP/stage" "$RUNNER_TEMP/relocated"
+          cmake -S tests/consumer -B build/installed -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/relocated"
+          cmake --build build/installed --parallel 2
+          ctest --test-dir build/installed --output-on-failure
+      - name: Test add_subdirectory
+        run: |
+          cmake -S tests/consumer -B build/embedded -DSQLITE_CPP_SOURCE_DIR="$PWD"
+          cmake --build build/embedded --parallel 2
+          ctest --test-dir build/embedded --output-on-failure
