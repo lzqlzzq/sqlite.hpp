@@ -216,9 +216,15 @@ try {
 }
 ```
 
+## Migrating from v0.2.0
+
+- Update CMake to `find_package(sqlite.hpp 0.3 CONFIG REQUIRED)`. The package uses `SameMinorVersion` compatibility. See the [build guide](build.md).
+- Existing queries keep their result checks. Use [prepared statements](#prepared-statements) for repeated calls. Opt in to [unchecked reads](#unchecked-reads) only when you can guarantee result types, nullability and integer ranges.
+- The connection now honors an explicit `SQLITE_OPEN_NOMUTEX`. Passing both mutex flags throws `SQLITE_MISUSE`. The default remains `SQLITE_OPEN_FULLMUTEX`.
+
 ## Migrating from v0.1.0
 
-- Request `0.2` in CMake via `find_package(sqlite.hpp 0.2 CONFIG REQUIRED)`. `SameMinorVersion` compatibility rejects `0.1` requests. See the [build guide](build.md).
+- Follow the [v0.2.0 migration steps](#migrating-from-v020) above when upgrading directly to v0.3.0.
 - Remove assignments and checks on untyped `db.execute`, `db.execute_transaction`, and legacy `db.execute_transcation` calls. In v0.1.0 these calls returned an always-empty `std::vector<std::tuple<>>`. They now return `void` and still discard rows and run to completion or error.
 - Pass column types to collect `std::vector<std::tuple<Columns...>>`, or stream rows with `db.for_each<Columns...>`.
 - Call `tx.rollback()` or leave the guard's scope after an automatic rollback. Until then, new statements, new transactions, and `commit()` fail with `SQLITE_ABORT_ROLLBACK`.

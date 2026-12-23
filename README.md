@@ -1,11 +1,11 @@
 # sqlite.hpp
 
 sqlite.hpp is a header-only C++17 wrapper for SQLite.
-Download [sqlite.hpp](https://github.com/lzqlzzq/sqlite.hpp/releases/download/v0.2.0/sqlite.hpp)
-from the v0.2.0 release or use [include/sqlite.hpp](include/sqlite.hpp) from this checkout.
+Download [sqlite.hpp](https://github.com/lzqlzzq/sqlite.hpp/releases/download/v0.3.0/sqlite.hpp)
+from the v0.3.0 release or use [include/sqlite.hpp](include/sqlite.hpp) from this checkout.
 Include `<sqlite.hpp>` and open a database with `sqlite::Connection`.
 
-On `main` after `v0.2.0`, `db.prepare` adds reusable [prepared statements](docs/guide.md#prepared-statements) for repeated execution and row streaming. If you can guarantee column types, nullability, and integer ranges, you can opt in to [`sqlite::unchecked` reads](docs/guide.md#unchecked-reads) across direct, transactional, and prepared queries.
+Use `db.prepare` to reuse [prepared statements](docs/guide.md#prepared-statements) for repeated execution and row streaming. If you can guarantee column types, nullability, and integer ranges, you can opt in to [`sqlite::unchecked` reads](docs/guide.md#unchecked-reads) across direct, transactional, and prepared queries.
 
 ## Requirements
 
@@ -62,9 +62,9 @@ Pass `std::string_view` to bind `TEXT` parameters. Pass `sqlite::as_blob(view)` 
 
 In checked `for_each` callbacks, `std::string_view` reads both `TEXT` and `BLOB` columns, and `sqlite::BlobView` supports strict `BLOB` reads. Copy any data you need to keep before the callback returns and its views expire.
 
-### Upgrading from v0.1.0
+### Upgrading to v0.3.0
 
-Untyped `db.execute`, `db.execute_transaction`, and legacy `db.execute_transcation` calls now return `void`. Remove assignments or checks on untyped calls, or supply result column types to collect owned rows. In CMake, update `find_package` to request `0.2`. See the [migration guide](docs/guide.md#migrating-from-v010).
+Update CMake to request `0.3`. Reads remain checked by default. See the migration notes for [v0.2.0](docs/guide.md#migrating-from-v020) or [v0.1.0](docs/guide.md#migrating-from-v010).
 
 ## CMake
 
@@ -80,7 +80,7 @@ cmake --install build --prefix "$PWD/install"
 Pass the absolute path to `install` in `CMAKE_PREFIX_PATH` when configuring your application. Find and link the installed package in your `CMakeLists.txt`.
 
 ```cmake
-find_package(sqlite.hpp 0.2 CONFIG REQUIRED)
+find_package(sqlite.hpp 0.3 CONFIG REQUIRED)
 target_link_libraries(app PRIVATE sqlite.hpp::sqlite.hpp)
 ```
 

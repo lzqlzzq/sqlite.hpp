@@ -13,11 +13,11 @@ sudo apt-get install -y libsqlite3-dev
 
 ## Using the Release Header
 
-Download and verify the v0.2.0 single header on Linux when building directly with a compiler.
+Download and verify the v0.3.0 single header on Linux when building directly with a compiler.
 
 ```sh
-curl -fL -O https://github.com/lzqlzzq/sqlite.hpp/releases/download/v0.2.0/sqlite.hpp
-curl -fL -O https://github.com/lzqlzzq/sqlite.hpp/releases/download/v0.2.0/SHA256SUMS
+curl -fL -O https://github.com/lzqlzzq/sqlite.hpp/releases/download/v0.3.0/sqlite.hpp
+curl -fL -O https://github.com/lzqlzzq/sqlite.hpp/releases/download/v0.3.0/SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 
@@ -85,12 +85,12 @@ Install the header and relocatable CMake config files to a local or system prefi
 cmake --install build --prefix "$PWD/install"
 ```
 
-The CMake package declares version `0.2.0` with `SameMinorVersion` compatibility. CMake matches `0.2` requests within the `0.2` minor series and excludes `0.1` requests. Update `find_package` from `0.1` to `0.2` when migrating an existing project from v0.1.0.
+The CMake package declares version `0.3.0` with `SameMinorVersion` compatibility. Update `find_package` to request `0.3`. Requests for `0.1` or `0.2` exclude this release.
 
 ```cmake
 cmake_minimum_required(VERSION 3.15)
 project(app LANGUAGES CXX)
-find_package(sqlite.hpp 0.2 CONFIG REQUIRED)
+find_package(sqlite.hpp 0.3 CONFIG REQUIRED)
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE sqlite.hpp::sqlite.hpp)
 ```

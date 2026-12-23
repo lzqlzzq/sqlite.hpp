@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(sqlite.hpp VERSION 0.2.0 DESCRIPTION "A header-only C++17 wrapper for SQLite" LANGUAGES CXX)
+project(sqlite.hpp VERSION 0.3.0 DESCRIPTION "A header-only C++17 wrapper for SQLite" LANGUAGES CXX)
 
 set(sqlite_hpp_top_level OFF)
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
